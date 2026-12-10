@@ -40,6 +40,7 @@ test('pass `throwError: false`', async t => {
     t.is(result.isFulfilled, false)
     t.is(result.value.message, 'oops')
     t.is(result.value.name, 'TypeError')
+    t.true(result.value instanceof TypeError)
     t.is(typeof result.profiling, 'object')
   }
   {
@@ -53,7 +54,7 @@ test('pass `throwError: false`', async t => {
     const result = await fn()
 
     t.is(result.isFulfilled, false)
-    t.is(result.value.message, '"oops"')
+    t.is(result.value.message, 'Non-error value: oops')
     t.is(result.value.name, 'NonError')
     t.is(typeof result.profiling, 'object')
   }

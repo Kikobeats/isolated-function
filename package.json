@@ -49,7 +49,7 @@
     "ensure-error": "~3.0.1",
     "esbuild": "~0.28.0",
     "flattie": "~1.1.1",
-    "serialize-error": "8",
+    "serialize-error": "~13.1.0",
     "tinyspawn": "~1.5.10",
     "upm": "~1.5.1"
   },
