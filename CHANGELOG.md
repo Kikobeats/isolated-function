@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## 0.3.0 (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **deps:** errors thrown by the isolated code come back with
+serialize-error 13 semantics: a thrown non-error value has the message
+`Non-error value: <value>` instead of its JSON, a thrown object without
+`message` is a NonError, and built-in error classes are real instances.
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+
+### build
+
+* **deps:** upgrade serialize-error to 13 ([#108](https://github.com/Kikobeats/isolated-function/issues/108)) ([7368145](https://github.com/Kikobeats/isolated-function/commit/7368145539024e1807a9a8ade2e2e5a2f9ef3dfe))
+
 ### 0.2.26 (2026-11-20)
 
 
