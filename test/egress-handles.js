@@ -789,30 +789,48 @@ test('the TCP handle reads an address and a port only once', async t => {
   const { value } = await run(
     async port => {
       const net = require('node:net')
-      await new Promise(resolve => {
-        const approved = net.connect(port, '127.0.0.1', () => {
-          approved.destroy()
-          resolve()
+      const Wrap = await new Promise(resolve => {
+        const approved = net.connect({
+          port,
+          host: 'approved.test',
+          autoSelectFamily: false,
+          lookup: (_name, _options, callback) =>
+            callback(null, [{ address: '127.0.0.1', family: 4 }])
         })
+        const { _handle: own } = approved
+        own.connect = request => {
+          approved.destroy()
+          resolve(request.constructor)
+          return 0
+        }
       })
-      const socket = new net.Socket()
-      socket.connect({ port, host: 'sample.invalid', lookup: () => {} })
-      const { _handle: handle } = socket
-      socket.destroy()
-      const twoFaced = (shown, used) => {
-        let reads = 0
-        return { toString: () => String(reads++ === 0 ? shown : used), valueOf: () => used }
+      const unused = () => {
+        const socket = new net.Socket()
+        socket.connect({ port, host: 'sample.invalid', lookup: () => {} })
+        const { _handle: handle } = socket
+        return { socket, handle }
       }
+      const first = unused()
+      first.socket.destroy()
+      const second = unused()
+      let reads = 0
+      const twoFaced = { toString: () => (reads++ === 0 ? '127.0.0.1' : '192.0.2.1') }
+      const address = second.handle.connect(new Wrap(), twoFaced, port)
+      second.socket.destroy()
       return {
-        port: handle.connect({}, '127.0.0.1', { toString: () => String(port), valueOf: () => 1 }),
-        address: handle.connect({}, twoFaced('192.0.2.1', '127.0.0.1'), port)
+        port: first.handle.connect({}, '127.0.0.1', {
+          toString: () => String(port),
+          valueOf: () => 1
+        }),
+        address,
+        reads
       }
     },
     { ssrf: (address, target) => address === '127.0.0.1' && target === port },
     port
   )
   const { EACCES } = require('node:os').constants.errno
-  t.deepEqual(value, { port: -EACCES, address: -EACCES })
+  t.deepEqual(value, { port: -EACCES, address: 0, reads: 1 })
 })
 
 test('a send queued before a connect to the same name does not take its check', async t => {
