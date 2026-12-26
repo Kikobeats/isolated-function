@@ -854,6 +854,41 @@ test('a send queued before a connect to the same name does not take its check', 
   t.deepEqual(value, ['ERESERVEDADDRESSRANGE', 'ok'])
 })
 
+test('a connect does not overtake a send that waits for the host', async t => {
+  const first = await listen(t)
+  const second = await listen(t)
+  const third = await listen(t)
+  const { value } = await run(
+    async (sendPort, connectPort, earlierPort) => {
+      const dgram = require('node:dgram')
+      const bound = async () => {
+        const socket = dgram.createSocket('udp4')
+        await new Promise(resolve => socket.bind(0, resolve))
+        return socket
+      }
+      const codeOf = act => new Promise(resolve => act(error => resolve(error ? error.code : 'ok')))
+      const warm = await bound()
+      await codeOf(done => warm.connect(connectPort, '127.0.0.1', done))
+      warm.close()
+      const socket = await bound()
+      await codeOf(done => socket.send('zero', earlierPort, '127.0.0.1', done))
+      const codes = await Promise.all([
+        codeOf(done => socket.send('one', sendPort, '127.0.0.1', done)),
+        codeOf(done => socket.send('two', sendPort, '127.0.0.1', done)),
+        codeOf(done => socket.connect(connectPort, '127.0.0.1', done))
+      ])
+      socket.close()
+      return codes
+    },
+    { ssrf: address => address === '127.0.0.1' },
+    first.port,
+    second.port,
+    third.port
+  )
+  t.deepEqual(value, ['ok', 'ok', 'ok'])
+  t.deepEqual(await first.drain(), ['one', 'two'])
+})
+
 test('a bound socket is asked before it connects', async t => {
   const server = await listen(t)
   const { value } = await run(

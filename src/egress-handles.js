@@ -140,13 +140,15 @@ const guardStreams = ({ decisions, replace }) => {
 }
 
 const guardDatagrams = ({ decisions, refused, replace }) => {
-  const { decide, isApproved, isListed, isPeer, isReachableAs, whenSettled } = decisions
+  const { createLatch, decide, isApproved, isListed, isPeer, isReachableAs, settle, whenSettled } =
+    decisions
   const { Socket, createSocket } = require('node:dgram')
   const { EACCES, ECANCELED, EINVAL } = require('node:os').constants.errno
   const { defineProperty, getOwnPropertySymbols, getPrototypeOf, setPrototypeOf } = Object
   const apply = Reflect.apply
   const ADDRESSED_SEND_ARGS = 6
   const toNumber = Number
+  const { get, set } = WeakMap.prototype
   const BIND_STATE_UNBOUND = 0
 
   const symbolOf = (object, name) =>
@@ -163,6 +165,27 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
     if (typeof req.callback === 'function') return req.callback(error)
     const socket = handle[OWNER]
     if (socket && socket.listenerCount('error') > 0) socket.emit('error', error)
+  }
+
+  const unsent = new WeakMap()
+  const unsentOf = handle => apply(get, unsent, [handle])
+
+  const hold = handle => {
+    const held = unsentOf(handle) || { count: 0, latch: createLatch() }
+    held.count++
+    apply(set, unsent, [handle, held])
+    return () => {
+      if (--held.count > 0) return
+      apply(set, unsent, [handle, undefined])
+      settle(held.latch)
+    }
+  }
+
+  /* A connected handle refuses a send that names its address. */
+  const afterSends = (handle, run) => {
+    const held = unsentOf(handle)
+    if (held) whenSettled(held.latch, run)
+    else run()
   }
 
   const guardSend = native =>
@@ -182,7 +205,9 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
       if (isReachableAs(address, port, name)) return send()
 
       const decision = decide(address, port, name)
+      const release = hold(this)
       whenSettled(decision, () => {
+        release()
         if (!isReachableAs(address, port, name)) {
           return fail(this, req, refused(name, decision.refusal))
         }
@@ -227,7 +252,8 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
           const decision = decide(address, port, name || address)
           whenSettled(decision, () => {
             const { refusal } = decision
-            done(refusal ? refused(name || address, refusal) : null, address)
+            const error = refusal ? refused(name || address, refusal) : null
+            afterSends(handle, () => done(error, address))
           })
         })
       }
