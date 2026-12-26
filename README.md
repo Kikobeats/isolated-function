@@ -604,7 +604,7 @@ When empty, the function runs with minimal privileges and will throw an error if
 Type: `string[]`<br>
 Default: `undefined`
 
-A whitelist of package names that are allowed to be installed. When provided, only packages in this list can be required/imported by the isolated function. Node.js builtins, with or without `node:`, are never installed, so the list does not apply to them: what they can do is restricted by [permissions](#permissions).
+A whitelist of package names that are allowed to be installed. When provided, only packages in this list can be required/imported by the isolated function. Node.js builtins, with or without `node:`, are never installed, so the list does not apply to them. What they can do is limited by [permissions](#permissions), which restrict network access only on Node.js v25 and later.
 
 This is a critical security feature when running untrusted code, as it prevents arbitrary package installation which could lead to remote code execution via malicious packages.
 
