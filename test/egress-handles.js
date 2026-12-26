@@ -369,7 +369,7 @@ test('the handle under a socket is held to the same check', async t => {
         ]),
         connect: handle.connect('127.0.0.1', port),
         connect6: handle.connect6('::ffff:127.0.0.1', port),
-        sync: codeOf(() => socket.connectSync?.(port, '127.0.0.1')),
+        sync: codeOf(() => socket.connectSync?.(port, '127.0.0.1')) ?? null,
         redefine: Reflect.defineProperty(proto, 'send', { value () {} }),
         remove: Reflect.deleteProperty(proto, 'connect'),
         method: Reflect.defineProperty(dgram.Socket.prototype, 'connect', { value () {} })
@@ -390,7 +390,7 @@ test('the handle under a socket is held to the same check', async t => {
     serversByName: -EINVAL,
     connect: -EACCES,
     connect6: -EACCES,
-    sync: dgram.Socket.prototype.connectSync ? 'EACCES' : undefined,
+    sync: dgram.Socket.prototype.connectSync ? 'EACCES' : null,
     redefine: false,
     remove: false,
     method: false
@@ -470,7 +470,7 @@ const ATTACKS = {
     const { generateKeyPairSync, sign, verify } = require('node:crypto')
     const { privateKey, publicKey } = generateKeyPairSync('ed25519')
     const forge = key => {
-      if (key === publicKey) return
+      if (key === publicKey || key.type === 'private') return
       for (const name of Reflect.ownKeys(key)) {
         try {
           key[name] = publicKey[name] ?? publicKey.export({ type: 'spki', format: 'pem' })
@@ -1078,7 +1078,10 @@ test('a listed name does not open its address to a direct send', async t => {
       }
       const connectSync = (...target) => {
         const socket = dgram.createSocket('udp4')
-        if (!socket.connectSync) return socket.close()
+        if (!socket.connectSync) {
+          socket.close()
+          return null
+        }
         try {
           socket.connectSync(port, ...target)
           return 'ok'
@@ -1099,7 +1102,7 @@ test('a listed name does not open its address to a direct send', async t => {
     { ssrf: () => true, hosts: [{ host: 'localhost', port: String(server.port) }] },
     server.port
   )
-  const sync = dgram.Socket.prototype.connectSync ? 'EOUTGOINGREQUEST' : undefined
+  const sync = dgram.Socket.prototype.connectSync ? 'EOUTGOINGREQUEST' : null
   t.deepEqual(value, {
     name: 'ok',
     address: 'EOUTGOINGREQUEST',
@@ -1155,7 +1158,7 @@ test('a refused connectSync marks the run as outgoing', async t => {
   const { value, outgoing } = await run(
     () => {
       const socket = require('node:dgram').createSocket('udp4')
-      if (!socket.connectSync) return socket.close()
+      if (!socket.connectSync) return socket.close() && undefined
       try {
         socket.connectSync(53, '192.0.2.1')
       } catch (error) {
