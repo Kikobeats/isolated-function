@@ -6,7 +6,7 @@
    Code in the child can replace any built-in and watch any promise or tick, so
    these keep the built-ins they need, and no callback they hand out approves
    anything: each one reads the decision again. The decision is enforced on the
-   native handles, where every path to a datagram ends. */
+   native handles, where every connection, datagram and query ends. */
 
 const createDecisions = ({ ask, isIP, isListed }) => {
   const nextTick = process.nextTick
@@ -31,17 +31,21 @@ const createDecisions = ({ ask, isIP, isListed }) => {
     latch.last = waiter
   }
 
+  const askAndRecord = (address, port, hostname, done) => {
+    ask(address, port, hostname, allow => {
+      if (allow === true) approvedPeers[`${address}\0${Number(port)}`] = true
+      done(allow)
+    })
+  }
+
   const decide = (address, port, hostname) => {
     const key = `${address}\0${port}\0${hostname}`
     if (decisions[key]) return decisions[key]
     const decision = (decisions[key] = createLatch())
-    ask(address, port, hostname, allow => {
-      if (allow !== true) {
-        const listed = isListed(address, port) || isListed(hostname, port)
-        return settle(decision, listed ? 'ERESERVEDADDRESSRANGE' : 'EOUTGOINGREQUEST')
-      }
-      approvedPeers[`${address}\0${port}`] = true
-      settle(decision)
+    askAndRecord(address, port, hostname, allow => {
+      if (allow === true) return settle(decision)
+      const listed = isListed(address, port) || isListed(hostname, port)
+      settle(decision, listed ? 'ERESERVEDADDRESSRANGE' : 'EOUTGOINGREQUEST')
     })
     return decision
   }
@@ -50,7 +54,7 @@ const createDecisions = ({ ask, isIP, isListed }) => {
 
   const isPeer = (address, port) => isIP(address) !== 0 && port <= MAX_PORT
 
-  return { createLatch, decide, isApproved, isPeer, settle, whenSettled }
+  return { askAndRecord, createLatch, decide, isApproved, isPeer, settle, whenSettled }
 }
 
 const createReplace = () => {
@@ -80,6 +84,37 @@ const createReplace = () => {
   }
 }
 
+const guardStreams = ({ decisions, replace }) => {
+  const { isApproved } = decisions
+  const { Socket } = require('node:net')
+  const { EACCES } = require('node:os').constants.errno
+  const { getPrototypeOf } = Object
+
+  const protoOfDial = options => {
+    const sample = new Socket()
+    sample.on('error', () => {})
+    sample.connect(options)
+    const handle = sample._handle
+    sample.destroy()
+    return handle && getPrototypeOf(handle)
+  }
+
+  const guardConnect = native =>
+    function (req, rawAddress, rawPort) {
+      const address = `${rawAddress}`
+      const port = rawPort >>> 0
+      return isApproved(address, port) ? native(this, [req, address, port]) : -EACCES
+    }
+
+  /* The lookup never answers, so this creates a TCP handle and dials nothing. */
+  const tcp = protoOfDial({ host: 'sample.invalid', port: 1, lookup: () => {} })
+  for (const name of ['connect', 'connect6']) replace(tcp, name, guardConnect)
+
+  /* Without the net permission there is no handle left, and no way to dial one. */
+  const pipe = protoOfDial({ path: '/nonexistent/sample' })
+  if (pipe) replace(pipe, 'connect', () => () => -EACCES)
+}
+
 const guardDatagrams = ({ decisions, refused, replace }) => {
   const { decide, isApproved, isPeer, whenSettled } = decisions
   const { Socket, createSocket } = require('node:dgram')
@@ -87,6 +122,7 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
   const { defineProperty, getOwnPropertySymbols, getPrototypeOf, setPrototypeOf } = Object
   const apply = Reflect.apply
   const ADDRESSED_SEND_ARGS = 6
+  const BIND_STATE_BOUND = 2
 
   const symbolOf = (object, name) =>
     getOwnPropertySymbols(object).find(symbol => symbol.description === name)
@@ -153,29 +189,35 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
     if (!handle) return apply(connect, this, args)
 
     const port = Number(args[0])
-    const target = typeof args[1] === 'string' ? args[1] : ''
-    const lookup = handle.lookup
-    const restore = () => {
-      handle.lookup = lookup
-    }
-    handle.lookup = (name, done) => {
-      if (name !== target) return lookup(name, done)
-      restore()
-      lookup(name, (error, address) => {
-        if (error || !isPeer(address, port)) return done(error, address)
-        const decision = decide(address, port, name || address)
-        whenSettled(decision, () => {
-          const { refusal } = decision
-          done(refusal ? refused(name || address, refusal) : null, address)
+    const askDuring = run => {
+      const { lookup } = handle
+      handle.lookup = (name, done) => {
+        lookup(name, (error, address) => {
+          if (error || !isPeer(address, port)) return done(error, address)
+          const decision = decide(address, port, name || address)
+          whenSettled(decision, () => {
+            const { refusal } = decision
+            done(refusal ? refused(name || address, refusal) : null, address)
+          })
         })
-      })
+      }
+      try {
+        return run()
+      } finally {
+        handle.lookup = lookup
+      }
     }
-    try {
-      return apply(connect, this, args)
-    } catch (error) {
-      restore()
-      throw error
+
+    /* An unbound socket looks up its own address first, and queues the connect. */
+    if (this[STATE].bindState === BIND_STATE_BOUND) {
+      return askDuring(() => apply(connect, this, args))
     }
+    const result = apply(connect, this, args)
+    const { queue } = this[STATE]
+    const last = queue.length - 1
+    const queued = queue[last]
+    queue[last] = () => askDuring(queued)
+    return result
   }
   defineProperty(Socket.prototype, 'connect', {
     __proto__: null,
@@ -194,6 +236,10 @@ const guardResolvers = ({ decisions, isIP, replace }) => {
   const apply = Reflect.apply
   const { get, set } = WeakMap.prototype
   const NO_USABLE_SERVER = 'ECONNREFUSED'
+  const CANCELLED = 'ECANCELLED'
+  /* What c-ares answers to new servers while queries are pending. */
+  const SERVERS_BUSY = -1000
+  const DNS_PORT = 53
 
   const gates = new WeakMap()
   const gateOf = channel => apply(get, gates, [channel])
@@ -211,7 +257,7 @@ const guardResolvers = ({ decisions, isIP, replace }) => {
     for (let index = 0; index < servers.length; index++) {
       const { 1: rawAddress, 2: rawPort } = servers[index]
       const address = `${rawAddress}`
-      const port = rawPort >>> 0
+      const port = rawPort >>> 0 || DNS_PORT
       if (!isPeer(address, port)) return
       copy[index] = [isIP(address), address, port]
     }
@@ -238,18 +284,28 @@ const guardResolvers = ({ decisions, isIP, replace }) => {
     return { refusal }
   }
 
+  const createBatch = () => ({ waiting: 0, cancelled: false })
+
   const guardSetServers = native =>
     function (requested) {
       const servers = copyServers(requested)
       if (!servers) return -EINVAL
 
+      const current = gateOf(this)
+      if (current && current.batch.waiting > 0) return SERVERS_BUSY
+
       const checks = askForServers(servers)
       if (checks === null) {
-        setGate(this, undefined)
-        return native(this, [servers])
+        const status = native(this, [servers])
+        if (status === 0) setGate(this, undefined)
+        return status
       }
 
-      const gate = { servers, latch: createLatch() }
+      /* Until the host answers, the channel holds no server a query could reach. */
+      const busy = native(this, [setPrototypeOf([], null)])
+      if (busy !== 0) return busy
+
+      const gate = { servers, latch: createLatch(), batch: createBatch() }
       const { latch } = gate
       setGate(this, gate)
       const open = () => {
@@ -284,19 +340,38 @@ const guardResolvers = ({ decisions, isIP, replace }) => {
     function (...args) {
       const gate = gateOf(this)
       if (!gate) return native(this, args)
-      const { latch } = gate
+      const { latch, batch } = gate
+      batch.waiting++
       whenSettled(latch, () => {
-        const failure = latch.refusal || native(this, args)
+        batch.waiting--
+        const failure = batch.cancelled ? CANCELLED : latch.refusal || native(this, args)
         if (failure) args[0].oncomplete(failure)
       })
       return 0
     }
 
+  const guardCancel = native =>
+    function () {
+      const gate = gateOf(this)
+      if (gate) {
+        gate.batch.cancelled = true
+        gate.batch = createBatch()
+      }
+      return native(this, [])
+    }
+
   replace(proto, 'setServers', guardSetServers)
   replace(proto, 'getServers', guardGetServers)
+  replace(proto, 'cancel', guardCancel)
   for (const name of getOwnPropertyNames(proto)) {
     if (name.startsWith('query') || name === 'getHostByAddr') replace(proto, name, guardQuery)
   }
 }
 
-module.exports = { createDecisions, createReplace, guardDatagrams, guardResolvers }
+module.exports = {
+  createDecisions,
+  createReplace,
+  guardDatagrams,
+  guardResolvers,
+  guardStreams
+}

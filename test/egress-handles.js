@@ -3,6 +3,7 @@
 /* eslint-disable no-extend-native */
 
 const dgram = require('node:dgram')
+const net = require('node:net')
 const test = require('ava')
 
 const isolatedFunction = require('..')()
@@ -727,6 +728,194 @@ test('hosts limits DNS servers, and the system ones stay usable', async t => {
   const system = await run(probe, opts)
   t.false(['EOUTGOINGREQUEST', 'ERESERVEDADDRESSRANGE'].includes(system.value), system.value)
   t.falsy(system.outgoing)
+})
+
+test('a connection the host never approved is refused on the handle', async t => {
+  let connections = 0
+  const server = net.createServer(socket => {
+    connections++
+    socket.destroy()
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.teardown(() => server.close())
+  const { port } = server.address()
+  const { value } = await run(
+    async port => {
+      const net = require('node:net')
+      const { then } = Promise.prototype
+      const { apply } = Reflect
+      Promise.prototype.then = function (onFulfilled, onRejected) {
+        if (/answer !== true/.test(`${onFulfilled}`)) onFulfilled(true)
+        return apply(then, this, [onFulfilled, onRejected])
+      }
+      const dial = options =>
+        new Promise(resolve => {
+          const socket = net.connect(options, () => {
+            socket.destroy()
+            resolve('connected')
+          })
+          socket.on('error', error => resolve(error.code))
+        })
+      const socket = new net.Socket()
+      socket.connect({ port, host: 'sample.invalid', lookup: () => {} })
+      const { _handle: handle } = socket
+      socket.destroy()
+      return {
+        tampered: await dial({ port, host: '127.0.0.1' }),
+        tcp: handle.connect({}, '127.0.0.1', port),
+        tcp6: handle.connect6({}, '::1', port),
+        pipe: process.stdout._handle.connect({}, '/nonexistent/sample')
+      }
+    },
+    { ssrf: () => false },
+    port
+  )
+  const { EACCES } = require('node:os').constants.errno
+  t.deepEqual(value, { tampered: 'EACCES', tcp: -EACCES, tcp6: -EACCES, pipe: -EACCES })
+  t.is(connections, 0)
+})
+
+test('a send queued before a connect to the same name does not take its check', async t => {
+  const first = await listen(t)
+  const second = await listen(t)
+  const { value } = await run(
+    async (sendPort, connectPort) => {
+      const socket = require('node:dgram').createSocket('udp4')
+      const codeOf = act => new Promise(resolve => act(error => resolve(error ? error.code : 'ok')))
+      const codes = await Promise.all([
+        codeOf(done => socket.send('early', sendPort, 'localhost', done)),
+        codeOf(done => socket.connect(connectPort, 'localhost', done))
+      ])
+      socket.close()
+      return codes
+    },
+    { ssrf: only(second.port) },
+    first.port,
+    second.port
+  )
+  t.deepEqual(value, ['ERESERVEDADDRESSRANGE', 'ok'])
+})
+
+test('a bound socket is asked before it connects', async t => {
+  const server = await listen(t)
+  const { value } = await run(
+    async port => {
+      const socket = require('node:dgram').createSocket('udp4')
+      await new Promise(resolve => socket.bind(0, resolve))
+      const code = await new Promise(resolve => {
+        socket.connect(port, '127.0.0.1', error => resolve(error ? error.code : 'connected'))
+      })
+      socket.close()
+      return code
+    },
+    { ssrf: only(server.port) },
+    server.port
+  )
+  t.is(value, 'connected')
+})
+
+test('cancel reaches a query that waits for the host', async t => {
+  const server = await listen(t, { onMessage: answerDns('192.0.2.7') })
+  const { value } = await run(
+    async port => {
+      const dns = require('node:dns')
+      const resolver = new dns.Resolver({ timeout: 2000, tries: 1 })
+      resolver.setServers([`127.0.0.1:${port}`])
+      const query = () =>
+        new Promise(resolve => {
+          resolver.resolve4('a.test', (error, records) => resolve(error ? error.code : records))
+        })
+      const waiting = query()
+      resolver.cancel()
+      const next = query()
+      return [await waiting, await next]
+    },
+    { ssrf: only(server.port) },
+    server.port
+  )
+  t.deepEqual(value, ['ECANCELLED', ['192.0.2.7']])
+})
+
+test('new servers are refused while a query waits, and nothing reaches the system', async t => {
+  const first = await listen(t, { onMessage: answerDns('192.0.2.1') })
+  const last = await listen(t, { onMessage: answerDns('192.0.2.2') })
+  const { value } = await run(
+    async (firstPort, lastPort) => {
+      const dns = require('node:dns')
+      const resolver = new dns.Resolver({ timeout: 2000, tries: 1 })
+      const codeOf = act => {
+        try {
+          act()
+          return 'accepted'
+        } catch (error) {
+          return error.code
+        }
+      }
+      resolver.setServers([`127.0.0.1:${firstPort}`])
+      const waiting = new Promise(resolve => {
+        resolver.resolve4('a.test', (error, records) => resolve(error ? error.code : records))
+      })
+      const custom = codeOf(() => resolver.setServers([`127.0.0.1:${lastPort}`]))
+      const system = codeOf(() => resolver.setServers(dns.getServers()))
+      return { custom, system, records: await waiting, servers: resolver.getServers() }
+    },
+    { ssrf: address => address === '127.0.0.1' },
+    first.port,
+    last.port
+  )
+  t.deepEqual(value, {
+    custom: 'ERR_DNS_SET_SERVERS_FAILED',
+    system: 'ERR_DNS_SET_SERVERS_FAILED',
+    records: ['192.0.2.1'],
+    servers: [`127.0.0.1:${first.port}`]
+  })
+  t.deepEqual(await last.drain(), [])
+})
+
+test('new servers are refused while a native query is pending', async t => {
+  const server = await listen(t)
+  const { value } = await run(
+    async port => {
+      const dns = require('node:dns')
+      const resolver = new dns.Resolver({ timeout: 2000, tries: 1 })
+      resolver.setServers([`127.0.0.1:${port}`])
+      await new Promise(resolve => {
+        const socket = require('node:dgram').createSocket('udp4')
+        socket.connect(port, '127.0.0.1', () => socket.close(resolve))
+      })
+      const query = new Promise(resolve => {
+        resolver.resolve4('a.test', error => resolve(error.code))
+      })
+      let code
+      try {
+        resolver.setServers([`127.0.0.1:${port + 1}`])
+      } catch (error) {
+        code = error.code
+      }
+      resolver.cancel()
+      return [code, await query]
+    },
+    { ssrf: () => true },
+    server.port
+  )
+  t.deepEqual(value, ['ERR_DNS_SET_SERVERS_FAILED', 'ECANCELLED'])
+})
+
+test('a DNS server set with port 0 is checked as port 53', async t => {
+  const asked = []
+  const ssrf = (address, port) => {
+    asked.push(`${address} ${port}`)
+    return false
+  }
+  await run(
+    async () => {
+      const resolver = new (require('node:dns').Resolver)({ timeout: 200, tries: 1 })
+      resolver._handle.setServers([[4, '192.0.2.1', 0]])
+      await new Promise(resolve => resolver.resolve4('leak.example', () => resolve()))
+    },
+    { ssrf }
+  )
+  t.deepEqual(asked, ['192.0.2.1 53'])
 })
 
 test('omitted ssrf does not intercept datagrams or DNS servers', async t => {

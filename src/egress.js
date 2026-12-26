@@ -7,8 +7,9 @@ const {
   createDecisions,
   createReplace,
   guardDatagrams,
-  guardResolvers
-} = require('./egress-datagram')
+  guardResolvers,
+  guardStreams
+} = require('./egress-handles')
 
 const METHOD = '__ssrf'
 const HOST_DENIED = '*'
@@ -62,7 +63,7 @@ const signedAnswer = (privateKey, ssrf) => (address, port) => {
 }
 
 /* install and what it is given are copied in as source. The child cannot require this file. */
-const install = ({ method, publicKey, hosts, denied, encode, datagram }) => {
+const install = ({ method, publicKey, hosts, denied, encode, handles }) => {
   const net = require('node:net')
   const dns = require('node:dns')
   const { verify } = require('node:crypto')
@@ -136,9 +137,6 @@ const install = ({ method, publicKey, hosts, denied, encode, datagram }) => {
     }
   }
 
-  const ask = (address, port, hostname) =>
-    new Promise(resolve => check(address, port, hostname, resolve))
-
   const dialKey = (host, port) => {
     const parsed = portOf(port)
     if (parsed == null || typeof host !== 'string' || host.length === 0) return ''
@@ -190,6 +188,11 @@ const install = ({ method, publicKey, hosts, denied, encode, datagram }) => {
     }
     return { options, host, port, path }
   }
+
+  const isListed = (host, port) => !limited || allowed.has(dialKey(host, port))
+  const decisions = handles.createDecisions({ ask: check, isIP, isListed })
+  const ask = (address, port, hostname) =>
+    new Promise(resolve => decisions.askAndRecord(address, port, hostname, resolve))
 
   const orig = net.Socket.prototype.connect
   function connect (...args) {
@@ -263,25 +266,25 @@ const install = ({ method, publicKey, hosts, denied, encode, datagram }) => {
     return proceed({ lookup })
   }
 
+  const replace = handles.createReplace()
+  handles.guardStreams({ decisions, replace })
+  handles.guardDatagrams({ decisions, refused, replace })
+  handles.guardResolvers({ decisions, isIP, replace })
+
   Object.defineProperty(net.Socket.prototype, 'connect', {
     configurable: false,
     enumerable: true,
     value: connect,
     writable: false
   })
-
-  const isListed = (host, port) => !limited || allowed.has(dialKey(host, port))
-  const decisions = datagram.createDecisions({ ask: check, isIP, isListed })
-  const replace = datagram.createReplace()
-  datagram.guardDatagrams({ decisions, refused, replace })
-  datagram.guardResolvers({ decisions, isIP, replace })
 }
 
-const DATAGRAM_SOURCE = `{${Object.entries({
+const HANDLES_SOURCE = `{${Object.entries({
   createDecisions,
   createReplace,
   guardDatagrams,
-  guardResolvers
+  guardResolvers,
+  guardStreams
 })
   .map(([name, fn]) => `${name}:${fn}`)
   .join(',')}}`
@@ -289,7 +292,7 @@ const DATAGRAM_SOURCE = `{${Object.entries({
 /* Strict, so a stack trace cannot hand the code a function from in here. */
 const preludeFor = (publicKey, hosts) => {
   const values = [METHOD, publicKey, hosts ?? null, HOST_DENIED].map(value => JSON.stringify(value))
-  return `;(() => {'use strict';(${install})({method:${values[0]},publicKey:${values[1]},hosts:${values[2]},denied:${values[3]},encode:${dialPayload},datagram:${DATAGRAM_SOURCE}})})();\n`
+  return `;(() => {'use strict';(${install})({method:${values[0]},publicKey:${values[1]},hosts:${values[2]},denied:${values[3]},encode:${dialPayload},handles:${HANDLES_SOURCE}})})();\n`
 }
 
 const assertCanCheck = (ssrf, { permissions = [], hostMethods } = {}) => {

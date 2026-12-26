@@ -469,7 +469,7 @@ The same method and arguments resolve once per run, so asking twice costs one re
 - Each remembered call costs 256 bytes. Calls are remembered by a fixed-size digest of their method and arguments, so large arguments are not held after their call is answered.
 - A call still running is also charged the size of its arguments until it answers.
 - Replies on their way to the isolate are not counted: they leave the host as fast as the isolate reads them.
-- With `ssrf` set, each distinct address, port, and name a dial checks is a remembered call.
+- With `ssrf` set, each distinct address, port, and name checked for a dial, a datagram, or a DNS server is a remembered call.
 
 Once that reaches `memory`, a new call, or one whose answer does not fit, rejects with `the host call results exceed the run memory limit`, and a dial needing a new check is refused. A call already answered still answers. An answer refused for space is not remembered, so the next identical ask runs the method again. Without `memory`, what the host keeps is not limited.
 
@@ -499,6 +499,8 @@ It covers what the code can open:
 - DNS servers set with `dns.setServers()` or on a `Resolver`. Queries wait for the answer, and fail with the same code when a server is refused. The servers of the system are not checked, so `dns.lookup()` and `dns.resolve()` keep working.
 
 A Unix socket is always refused, and so is joining a multicast group. A name is refused when any address it resolves to is refused. `ssrf` must be synchronous, and it cannot be combined with the `worker` or `child-process` permissions.
+
+The `addons`, `ffi` and `inspector` [permissions](#allow) let the code reach the network without passing these checks. Do not grant them to code you do not trust.
 
 #### hosts
 
