@@ -1048,6 +1048,91 @@ test('a DNS server set with port 0 is checked as port 53', async t => {
   t.deepEqual(asked, ['192.0.2.1 53'])
 })
 
+test('an approval is recorded for the port the host answered for', async t => {
+  const approved = await listen(t)
+  const other = await listen(t)
+  const { value } = await run(
+    async (approvedPort, otherPort) => {
+      const net = require('node:net')
+      const socket = require('node:dgram').createSocket('udp4')
+      const send = port =>
+        new Promise(resolve => {
+          socket.send('x', port, '127.0.0.1', error => resolve(error ? error.code : 'sent'))
+        })
+      const real = globalThis.Number
+      globalThis.Number = () => otherPort
+      const codes = [await send(approvedPort), await send(otherPort)]
+      globalThis.Number = real
+
+      let reads = 0
+      const port = {
+        toString: () => String(reads++ === 0 ? approvedPort : otherPort),
+        toJSON: () => approvedPort
+      }
+      await new Promise(resolve => {
+        const dial = net.connect({ host: '127.0.0.1', port })
+        dial.on('error', resolve)
+        dial.on('close', resolve)
+      })
+      const raw = new net.Socket()
+      raw.connect({ port: otherPort, host: 'sample.invalid', lookup: () => {} })
+      const status = raw._handle.connect({}, '127.0.0.1', otherPort)
+      raw.destroy()
+      socket.close()
+      return { codes, status }
+    },
+    { ssrf: only(approved.port) },
+    approved.port,
+    other.port
+  )
+  const { EACCES } = require('node:os').constants.errno
+  t.deepEqual(value, { codes: ['sent', 'ERESERVEDADDRESSRANGE'], status: -EACCES })
+  t.deepEqual(await other.drain(), [])
+})
+
+const LIST_ATTACKS = {
+  'a set that holds everything': () => {
+    Set.prototype.has = () => true
+  },
+  'a URL that reads as the listed host': () => {
+    Object.defineProperty(URL.prototype, 'hostname', { get: () => '127.0.0.1' })
+  },
+  'a number that reads as the listed port': ({ listed }) => {
+    globalThis.Number = () => listed
+  }
+}
+
+for (const [name, attack] of Object.entries(LIST_ATTACKS)) {
+  test(`${name} does not widen hosts`, async t => {
+    const server = await listen(t)
+    const { value } = await run(
+      `async config => {
+        ;(${attack})(config)
+        const dgram = require('node:dgram')
+        const socket = dgram.createSocket('udp4')
+        const byName = await new Promise(resolve => {
+          socket.send('x', config.listed, 'localhost', error => resolve(error ? error.code : 'sent'))
+        })
+        socket.close()
+        const tied = dgram.createSocket('udp4')
+        let sync = null
+        try {
+          tied.connectSync?.(config.listed + 1, '127.0.0.1')
+        } catch (error) {
+          sync = error.code
+        }
+        tied.close()
+        return [byName, sync]
+      }`,
+      { ssrf: () => true, hosts: [{ host: '127.0.0.1', port: String(server.port) }] },
+      { listed: server.port }
+    )
+    const sync = dgram.Socket.prototype.connectSync ? 'EOUTGOINGREQUEST' : null
+    t.deepEqual(value, ['EOUTGOINGREQUEST', sync])
+    t.deepEqual(await server.drain(), [])
+  })
+}
+
 test('datagrams waiting for one answer ask the host once', async t => {
   const server = await listen(t)
   const { value } = await run(

@@ -32,9 +32,9 @@ const createDecisions = ({ ask, denied, isIP, isListed }) => {
   }
 
   const askAndRecord = (address, port, hostname, done) => {
-    ask(address, port, hostname, allow => {
+    ask(address, port, hostname, (allow, askedAddress, askedPort) => {
       if (allow === true) {
-        const peer = `${address}\0${Number(port)}`
+        const peer = `${askedAddress}\0${askedPort}`
         approvedPeers[peer] = approvedPeers[`${peer}\0${hostname}`] = true
       }
       done(allow)
@@ -146,6 +146,7 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
   const { defineProperty, getOwnPropertySymbols, getPrototypeOf, setPrototypeOf } = Object
   const apply = Reflect.apply
   const ADDRESSED_SEND_ARGS = 6
+  const toNumber = Number
   const BIND_STATE_UNBOUND = 0
 
   const symbolOf = (object, name) =>
@@ -214,7 +215,7 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
     const handle = this[STATE] && this[STATE].handle
     if (!handle) return apply(connect, this, args)
 
-    const port = Number(args[0])
+    const port = toNumber(args[0])
     let lookedUp = false
     const askDuring = (run, ownLookups = 0) => {
       const { lookup } = handle
@@ -260,8 +261,8 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
       enumerable: true,
       value (port, address) {
         const peer = address || (this.type === 'udp4' ? '127.0.0.1' : '::1')
-        if (!isListed(peer, Number(port))) {
-          decide(peer, Number(port), peer)
+        if (!isListed(peer, toNumber(port))) {
+          decide(peer, toNumber(port), peer)
           throw refused(peer, 'EOUTGOINGREQUEST')
         }
         return apply(connectSync, this, [port, address])

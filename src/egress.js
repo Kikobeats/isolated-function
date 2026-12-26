@@ -71,6 +71,8 @@ const install = ({ method, publicKey, hosts, denied, encode, handles }) => {
   const dnsLookup = dns.lookup
   const ParseURL = globalThis.URL
   const apply = Reflect.apply
+  const { isInteger } = Number
+  const hostnameOf = Object.getOwnPropertyDescriptor(ParseURL.prototype, 'hostname').get
   const encoder = new TextEncoder()
   const encodeText = encoder.encode
   const bytesOf = text => apply(encodeText, encoder, [text])
@@ -97,7 +99,7 @@ const install = ({ method, publicKey, hosts, denied, encode, handles }) => {
 
   const settle = (waiting, allow) => {
     delete pending[waiting.id]
-    waiting.done(allow)
+    waiting.done(allow, waiting.address, waiting.port)
   }
 
   process.on('message', reply => {
@@ -114,24 +116,28 @@ const install = ({ method, publicKey, hosts, denied, encode, handles }) => {
 
   const portOf = port => {
     if (port == null || port === '') return null
-    if (typeof port === 'number' && Number.isInteger(port) && port >= 0 && port <= 65535) {
+    if (typeof port === 'number' && isInteger(port) && port >= 0 && port <= 65535) {
       return port
     }
     if (typeof port === 'string' && port.trim() !== '') {
       const value = +port
       if (value === value >>> 0 && value <= 65535) return value
     }
-    return port
+    return typeof port === 'number' ? port : `${port}`
   }
 
   const check = (address, port, hostname, done) => {
-    const waiting = { id: --id, address, port: portOf(port), done }
+    /* Read once, so what is asked, verified and recorded is one value. */
+    const waiting = { id: --id, address: `${address}`, port: portOf(port), done }
     pending[waiting.id] = waiting
     const refuse = error => {
       if (error) settle(waiting, false)
     }
     try {
-      request({ id: waiting.id, method, args: [address, waiting.port, hostname ?? null] }, refuse)
+      request(
+        { id: waiting.id, method, args: [waiting.address, waiting.port, hostname ?? null] },
+        refuse
+      )
     } catch (error) {
       refuse(error)
     }
@@ -142,15 +148,16 @@ const install = ({ method, publicKey, hosts, denied, encode, handles }) => {
     if (parsed == null || typeof host !== 'string' || host.length === 0) return ''
     const authority = isIP(host) === 6 ? `[${host}]` : host
     try {
-      return `${new ParseURL(`http://${authority}`).hostname}\0${parsed}`
+      return `${apply(hostnameOf, new ParseURL(`http://${authority}`), [])}\0${parsed}`
     } catch {
       return ''
     }
   }
 
-  const allowed = new Set(
-    (Array.isArray(hosts) ? hosts : []).map(entry => dialKey(entry.host, entry.port))
-  )
+  const allowed = { __proto__: null }
+  for (const entry of Array.isArray(hosts) ? hosts : []) {
+    allowed[dialKey(entry.host, entry.port)] = true
+  }
   const limited = Array.isArray(hosts)
 
   const refused = (host, code = 'ERESERVEDADDRESSRANGE') =>
@@ -189,7 +196,7 @@ const install = ({ method, publicKey, hosts, denied, encode, handles }) => {
     return { options, host, port, path }
   }
 
-  const isListed = (host, port) => !limited || allowed.has(dialKey(host, port))
+  const isListed = (host, port) => !limited || allowed[dialKey(host, port)] === true
   const decisions = handles.createDecisions({ ask: check, denied, isIP, isListed })
   const ask = (address, port, hostname) =>
     new Promise(resolve => decisions.askAndRecord(address, port, hostname, resolve))
@@ -219,7 +226,7 @@ const install = ({ method, publicKey, hosts, denied, encode, handles }) => {
 
     if (path) return deny()
 
-    if (limited && !allowed.has(dialKey(host, port))) return block()
+    if (!isListed(host, port)) return block()
 
     // The options object stays with the caller. A getter, or a write after
     // connect() returns, can point it at another address once the check has
