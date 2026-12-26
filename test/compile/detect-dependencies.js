@@ -1,6 +1,10 @@
 'use strict'
 
+const { existsSync, mkdtempSync, rmSync } = require('fs')
+const { builtinModules } = require('module')
 const test = require('ava')
+const path = require('path')
+const os = require('os')
 
 const compile = require('../../src/compile')
 const { detectDependencies } = compile
@@ -205,3 +209,37 @@ for (const specifier of [
     t.is(error.code, 'EDEPENDENCYNAME')
   })
 }
+
+const nodeModules = builtinModules.filter(name => !name.startsWith('node:'))
+const requireEach = names => names.map(name => `require('${name}')`).join('\n')
+
+test('every Node builtin is not installed, with or without node:', t => {
+  const specifiers = nodeModules.flatMap(name => [name, `node:${name}`])
+  t.deepEqual(detectDependencies(requireEach(specifiers)), [])
+})
+
+test('a name that is a builtin only with node: stays an npm package', t => {
+  t.deepEqual(detectDependencies(requireEach(['sea', 'sqlite', 'test', 'test/reporters'])), [
+    'sea@latest',
+    'sqlite@latest',
+    'test@latest'
+  ])
+})
+
+test('a subpath Node does not have stays an npm package', t => {
+  t.deepEqual(detectDependencies(requireEach(['buffer/index.js', 'assert/nope'])), [
+    'buffer@latest',
+    'assert@latest'
+  ])
+})
+
+test('a builtin is bundled as Node has it and installs nothing', async t => {
+  const tmpdir = path.join(mkdtempSync(path.join(os.tmpdir(), 'builtins-')), 'deps')
+  t.teardown(() => rmSync(path.dirname(tmpdir), { recursive: true, force: true }))
+  const { phases } = await compile(
+    () => [require('node:buffer'), require('assert'), require('node:child_process')],
+    { tmpdir, allow: { dependencies: [] } }
+  )
+  t.is(phases.install, 0)
+  t.false(existsSync(tmpdir))
+})
