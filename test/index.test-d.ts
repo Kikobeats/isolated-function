@@ -20,6 +20,11 @@ expectType<IsolatedFunctionInstance>(isolatedFunction)
 const customInstance = createIsolatedFunction({ tmpdir: '/tmp/custom' })
 expectType<IsolatedFunctionInstance>(customInstance)
 
+const guardedInstance = createIsolatedFunction({
+  installSsrf: (address, port) => address !== '127.0.0.1' && port === 443
+})
+expectType<IsolatedFunctionInstance>(guardedInstance)
+
 /* basic usage */
 
 const fn = isolatedFunction(() => 2 + 2)

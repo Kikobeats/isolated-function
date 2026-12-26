@@ -106,6 +106,15 @@ export interface CreateOptions {
   tmpdir?: string
   /** Additional directories for resolving dependencies. Dependencies found here with a matching version skip package install. */
   nodePaths?: string[]
+  /**
+   * Called on the host with each address a dependency install is about to
+   * dial: the registry, tarball URLs, the URLs nested dependencies name, and
+   * redirects. Return true to allow it. Any other result, or a throw, refuses
+   * the connection. The function is synchronous. A name is refused when any
+   * address it resolves to is refused. Omit it and installs connect without a
+   * check. Connections the code opens follow the `ssrf` option of the call.
+   */
+  installSsrf?: (address: string, port: number) => boolean
 }
 
 /**
