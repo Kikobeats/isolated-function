@@ -855,11 +855,12 @@ test('a send queued before a connect to the same name does not take its check', 
 })
 
 test('a connect does not overtake a send that waits for the host', async t => {
-  const first = await listen(t)
-  const second = await listen(t)
-  const third = await listen(t)
+  const earlier = await listen(t)
+  const quick = await listen(t)
+  const slow = await listen(t)
+  const connected = await listen(t)
   const { value } = await run(
-    async (sendPort, connectPort, earlierPort) => {
+    async (earlierPort, quickPort, slowPort, connectPort) => {
       const dgram = require('node:dgram')
       const bound = async () => {
         const socket = dgram.createSocket('udp4')
@@ -873,20 +874,27 @@ test('a connect does not overtake a send that waits for the host', async t => {
       const socket = await bound()
       await codeOf(done => socket.send('zero', earlierPort, '127.0.0.1', done))
       const codes = await Promise.all([
-        codeOf(done => socket.send('one', sendPort, '127.0.0.1', done)),
-        codeOf(done => socket.send('two', sendPort, '127.0.0.1', done)),
+        codeOf(done => socket.send('one', quickPort, '127.0.0.1', done)),
+        codeOf(done => socket.send('two', slowPort, '127.0.0.1', done)),
         codeOf(done => socket.connect(connectPort, '127.0.0.1', done))
       ])
       socket.close()
       return codes
     },
-    { ssrf: address => address === '127.0.0.1' },
-    first.port,
-    second.port,
-    third.port
+    {
+      /* The slow answer arrives after the quick one has been dealt with. */
+      ssrf: (address, port) => {
+        if (port === slow.port) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+        return address === '127.0.0.1'
+      }
+    },
+    earlier.port,
+    quick.port,
+    slow.port,
+    connected.port
   )
   t.deepEqual(value, ['ok', 'ok', 'ok'])
-  t.deepEqual(await first.drain(), ['one', 'two'])
+  t.deepEqual(await slow.drain(), ['two'])
 })
 
 test('a bound socket is asked before it connects', async t => {
