@@ -31,8 +31,8 @@ const refusal = host =>
     code: 'ERESERVEDADDRESSRANGE'
   })
 
-const guardedLookup = port => (hostname, options, callback) =>
-  dns.lookup(hostname, { ...options, all: true }, async (error, records) => {
+const guardedLookup = (lookup, port) => (hostname, options, callback) =>
+  lookup(hostname, { ...options, all: true }, async (error, records) => {
     if (error) return callback(error)
     const answers = await Promise.all(records.map(({ address }) => isAllowed(address, port)))
     if (!answers.every(Boolean)) return callback(refusal(hostname))
@@ -53,7 +53,7 @@ net.Socket.prototype.connect = function (...args) {
   }
 
   if (!net.isIP(host)) {
-    return connect.call(this, { ...options, lookup: guardedLookup(port) }, onConnect)
+    return connect.call(this, { ...options, lookup: guardedLookup(options.lookup ?? dns.lookup, port) }, onConnect)
   }
 
   this.connecting = true

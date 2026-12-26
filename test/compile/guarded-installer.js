@@ -1,11 +1,20 @@
 'use strict'
 
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs')
+const {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} = require('node:fs')
+const { setTimeout } = require('node:timers/promises')
 const { execFileSync } = require('node:child_process')
 const { createServer } = require('node:http')
 const { once } = require('node:events')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
+const { buildSync } = require('esbuild')
 const test = require('ava')
 
 const createGuardedInstaller = require('../../src/compile/guarded-installer')
@@ -54,6 +63,24 @@ const serve = async (t, answer) => {
   })
   const { port } = server.address()
   return { port, requests, url: `http://${LOOPBACK}:${port}` }
+}
+
+const firstRequest = async ({ requests }) => {
+  while (requests.length === 0) await setTimeout(10)
+}
+
+const projectDir = t => {
+  const dir = temporaryDir(t)
+  writeFileSync(join(dir, 'package.json'), '{}\n')
+  return dir
+}
+
+const trackThreads = t => {
+  const threads = []
+  const track = worker => threads.push(worker)
+  process.on('worker', track)
+  t.teardown(() => process.off('worker', track))
+  return threads
 }
 
 const send = bytes => (req, res) => res.end(bytes)
@@ -215,26 +242,87 @@ test('installSsrf › refuses a name when any of its addresses is refused', asyn
 test('installSsrf › keeps the code of an install error', async t => {
   const installer = createGuardedInstaller(() => true)
   t.teardown(installer.close)
-  const dir = temporaryDir(t)
-  writeFileSync(join(dir, 'package.json'), '{}\n')
-  await t.throwsAsync(installer.add(['is-number@99.0.0'], { dir, minReleaseAge: 0 }), {
-    code: 'ETARGET',
-    message: /^No matching version found/
-  })
+  await t.throwsAsync(
+    installer.add(['is-number@99.0.0'], { dir: projectDir(t), minReleaseAge: 0 }),
+    { code: 'ETARGET', message: /^No matching version found/ }
+  )
 })
 
-test('installSsrf › an install after the thread stopped starts another', async t => {
+const interruptInstall = async (t, lockOwner) => {
+  const threads = trackThreads(t)
   const installer = createGuardedInstaller(() => true)
   t.teardown(installer.close)
-  const dir = temporaryDir(t)
-  writeFileSync(join(dir, 'package.json'), '{}\n')
-  const interrupted = installer.add(['is-number@7.0.0'], { dir, minReleaseAge: 0 })
+  const dir = projectDir(t)
+  const lock = join(dir, '.upm.editing')
+  const silent = await serve(t, () => {})
+  const interrupted = installer.add([`local-pkg@${silent.url}/pkg.tgz`], { dir, minReleaseAge: 0 })
+  await firstRequest(silent)
+  writeFileSync(lock, `${lockOwner} token\n`)
   await Promise.all([
     t.throwsAsync(interrupted, { message: 'The install thread stopped' }),
-    installer.close()
+    threads[0].terminate()
   ])
+  return { installer, dir, lock }
+}
+
+test.serial('installSsrf › an install after the thread died starts another', async t => {
+  const { installer, dir, lock } = await interruptInstall(t, process.pid)
+  t.false(existsSync(lock))
   const { added } = await installer.add(['is-number@7.0.0'], { dir, minReleaseAge: 0 })
   t.is(added[0].name, 'is-number')
+})
+
+test.serial('installSsrf › the lock of another process is left alone', async t => {
+  const { lock } = await interruptInstall(t, process.ppid)
+  t.true(existsSync(lock))
+})
+
+test.serial('installSsrf › teardown stops running, queued and unstarted installs', async t => {
+  const threads = trackThreads(t)
+  const silent = await serve(t, () => {})
+  const stopped = { message: 'The install thread stopped' }
+  const install = isolatedFunction =>
+    t.throwsAsync(run(isolatedFunction, `local-pkg@${silent.url}/pkg.tgz`), stopped)
+
+  const busy = instance(t, { installSsrf: () => true })
+  const calls = [install(busy), install(busy)]
+  await firstRequest(silent)
+  await busy.teardown()
+  await Promise.all(calls)
+
+  const unstarted = instance(t, { installSsrf: () => true })
+  const call = install(unstarted)
+  await unstarted.teardown()
+  await call
+
+  t.is(threads.length, 1)
+  t.is(threads[0].threadId, -1)
+})
+
+test.serial('installSsrf › a message for an install already settled is ignored', async t => {
+  const threads = trackThreads(t)
+  const installer = createGuardedInstaller(() => true)
+  t.teardown(installer.close)
+  await installer.add(['is-number@7.0.0'], { dir: projectDir(t), minReleaseAge: 0 })
+  t.notThrows(() => threads[0].emit('message', { id: 1, result: {} }))
+})
+
+test('a host bundled into one file loads', t => {
+  const dir = temporaryDir(t)
+  const outfile = join(dir, 'host.js')
+  buildSync({
+    stdin: {
+      contents: `require(${JSON.stringify(require.resolve('../..'))})(); console.log('loaded')`,
+      resolveDir: __dirname
+    },
+    bundle: true,
+    platform: 'node',
+    external: ['esbuild', 'upm'],
+    logLevel: 'silent',
+    outfile
+  })
+  symlinkSync(join(__dirname, '../../node_modules'), join(dir, 'node_modules'))
+  t.is(execFileSync('node', [outfile], { encoding: 'utf8' }).trim(), 'loaded')
 })
 
 test('installSsrf › an idle install thread does not keep the process alive', t => {

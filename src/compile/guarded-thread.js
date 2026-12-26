@@ -8,9 +8,10 @@ const {
   setEnvironmentData
 } = require('node:worker_threads')
 const { randomUUID } = require('node:crypto')
+const path = require('node:path')
 
 const CHANNEL = 'isolated-function:install-guard'
-const GUARD = require.resolve('./install-guard')
+const GUARD = path.join(__dirname, 'install-guard.js')
 
 const withEnvironmentData = (key, value, fn) => {
   const previous = getEnvironmentData(key)

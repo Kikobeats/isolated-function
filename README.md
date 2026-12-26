@@ -392,20 +392,18 @@ Type: `function`
 Called on the host as `installSsrf(address, port)` with each address a dependency install is about to dial. Return `true` to allow it. Any other result, or a throw, refuses the connection before it opens. It has to be synchronous.
 
 ```js
-const { BlockList } = require('net')
-
-const loopback = new BlockList()
-loopback.addSubnet('127.0.0.0', 8)
-loopback.addAddress('::1', 'ipv6')
+const ip = require('ipaddr.js')
 
 const isolatedFunction = require('isolated-function')({
-  installSsrf: address => !loopback.check(address, address.includes(':') ? 'ipv6' : 'ipv4')
+  installSsrf: address => ip.process(address).range() === 'unicast'
 })
 ```
 
-It covers every connection of the install: the registry, a tarball URL, the URLs a nested dependency names, and redirects. A name is refused when any address it resolves to is refused, and the address checked is the one dialed.
+It covers every connection of the install: the registry, a tarball URL, the URLs a nested dependency names, and redirects. A name is refused when any address it resolves to is refused, and the address checked is the one dialed. When Node.js sends requests through a proxy (`NODE_USE_ENV_PROXY`), the address checked is the proxy's.
 
-With it set, installs run on a worker thread the instance keeps until `teardown()`. Omit it and installs connect without a check. It does not apply to the connections the code itself opens: those follow the `ssrf` option of the call.
+Allow what is public rather than listing what is not: `0.0.0.0` and `::` also reach the local machine.
+
+With it set, installs run on a worker thread the instance keeps until `teardown()`. An install still pending then is rejected, and the instance installs nothing after it. Omit it and installs connect without a check. It does not apply to the connections the code itself opens: those follow the `ssrf` option of the call.
 
 #### esbuild
 
