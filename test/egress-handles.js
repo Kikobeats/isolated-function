@@ -52,6 +52,17 @@ const answerDns = address => (server, query, peer) => {
   server.send(Buffer.concat([header, question, record]), peer.port, peer.address)
 }
 
+/* Sends the request about one port late, so its answer arrives on its own. */
+const delayRequest = port => {
+  const native = process._send
+  process._send = function (message, ...rest) {
+    const send = () => Reflect.apply(native, this, [message, ...rest])
+    if (message?.args?.[1] !== port) return send()
+    setTimeout(send, 100)
+    return true
+  }
+}
+
 const sendEveryWay = async (port, port6) => {
   const dgram = require('node:dgram')
   const settle = (type, act) =>
@@ -860,7 +871,8 @@ test('a connect does not overtake a send that waits for the host', async t => {
   const slow = await listen(t)
   const connected = await listen(t)
   const { value } = await run(
-    async (earlierPort, quickPort, slowPort, connectPort) => {
+    `async (earlierPort, quickPort, slowPort, connectPort) => {
+      ;(${delayRequest})(slowPort)
       const dgram = require('node:dgram')
       const bound = async () => {
         const socket = dgram.createSocket('udp4')
@@ -880,14 +892,8 @@ test('a connect does not overtake a send that waits for the host', async t => {
       ])
       socket.close()
       return codes
-    },
-    {
-      /* The slow answer arrives after the quick one has been dealt with. */
-      ssrf: (address, port) => {
-        if (port === slow.port) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
-        return address === '127.0.0.1'
-      }
-    },
+    }`,
+    { ssrf: address => address === '127.0.0.1' },
     earlier.port,
     quick.port,
     slow.port,
@@ -1524,22 +1530,18 @@ for (const order of ['allowed first', 'refused first']) {
     const bad = await listen(t, { onMessage: answerDns('192.0.2.8') })
     const ports = order === 'allowed first' ? [good.port, bad.port] : [bad.port, good.port]
     const { value } = await run(
-      async (first, second) => {
+      `async (first, second, refused) => {
+        ;(${delayRequest})(refused)
         const dns = require('node:dns')
         const resolver = new dns.Resolver({ timeout: 500, tries: 1 })
-        resolver.setServers([`127.0.0.1:${first}`, `127.0.0.1:${second}`])
+        resolver.setServers(['127.0.0.1:' + first, '127.0.0.1:' + second])
         return new Promise(resolve => {
           resolver.resolve4('a.test', (error, records) => resolve(error ? error.code : records))
         })
-      },
-      /* The refused answer is slow, so the allowed one reaches the child alone. */
-      {
-        ssrf: (address, port) => {
-          if (port === bad.port) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
-          return only(good.port)(address, port)
-        }
-      },
-      ...ports
+      }`,
+      { ssrf: only(good.port) },
+      ...ports,
+      bad.port
     )
     t.is(value, 'ERESERVEDADDRESSRANGE')
     t.deepEqual(await good.drain(), [])
