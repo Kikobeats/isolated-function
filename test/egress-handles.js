@@ -1090,6 +1090,26 @@ test('an approval is recorded for the port the host answered for', async t => {
   t.deepEqual(await other.drain(), [])
 })
 
+test('connect asks about the port it was given', async t => {
+  const approved = await listen(t)
+  const other = await listen(t)
+  const { value } = await run(
+    async (approvedPort, otherPort) => {
+      globalThis.Number = () => approvedPort
+      const socket = require('node:dgram').createSocket('udp4')
+      const code = await new Promise(resolve => {
+        socket.connect(otherPort, '127.0.0.1', error => resolve(error ? error.code : 'connected'))
+      })
+      socket.close()
+      return code
+    },
+    { ssrf: only(approved.port) },
+    approved.port,
+    other.port
+  )
+  t.is(value, 'ERESERVEDADDRESSRANGE')
+})
+
 const LIST_ATTACKS = {
   'a set that holds everything': () => {
     Set.prototype.has = () => true
