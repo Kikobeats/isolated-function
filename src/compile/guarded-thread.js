@@ -14,13 +14,18 @@ const CHANNEL = 'isolated-function:install-guard'
 const GUARD = path.join(__dirname, 'install-guard.js')
 
 const CONNECTION_FLAG =
-  /^--((no-)?(use-env-proxy|use-system-ca|network-family-autoselection|insecure-http-parser)|tls-(min|max)-v1\.\d|(dns-result-order|network-family-autoselection-attempt-timeout|max-http-header-size)(=.*)?)$/
+  /^--((no-)?(use-env-proxy|use-system-ca|(enable-)?network-family-autoselection|insecure-http-parser)|tls-(min|max)-v1\.\d|(dns-result-order|network-family-autoselection-attempt-timeout|max-http-header-size)(=.*)?)$/
 
 const FLAG_AWAITING_VALUE =
   /^--(dns-result-order|network-family-autoselection-attempt-timeout|max-http-header-size)$/
 
-const connectionFlags = argv =>
-  argv.filter((arg, index) => CONNECTION_FLAG.test(arg) || FLAG_AWAITING_VALUE.test(argv[index - 1]))
+const connectionFlags = argv => {
+  const names = argv.map(arg => arg.replaceAll('_', '-'))
+  return argv.filter(
+    (_, index) =>
+      CONNECTION_FLAG.test(names[index]) || FLAG_AWAITING_VALUE.test(names[index - 1])
+  )
+}
 
 const withEnvironmentData = (key, value, fn) => {
   const previous = getEnvironmentData(key)

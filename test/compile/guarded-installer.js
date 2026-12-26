@@ -302,6 +302,7 @@ test('installSsrf › the thread keeps the connection flags of the host', async 
     '--use-system-ca',
     '--no-use-system-ca',
     '--network-family-autoselection',
+    '--enable-network-family-autoselection',
     '--no-network-family-autoselection',
     '--insecure-http-parser',
     '--tls-min-v1.2',
@@ -310,7 +311,9 @@ test('installSsrf › the thread keeps the connection flags of the host', async 
     '--network-family-autoselection-attempt-timeout',
     '1000',
     '--max-http-header-size',
-    '32000'
+    '32000',
+    '--dns_result_order',
+    'ipv4first'
   ]
   const execArgv = await inHost(
     ['--expose-gc', ...flags],
