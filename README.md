@@ -477,6 +477,43 @@ Passing `host` opens an IPC channel to the child. The isolate runs untrusted cod
 
 A call the code starts but never awaits does not take the run down, and a value the channel cannot carry, such as a `BigInt`, rejects that call rather than hanging it.
 
+#### ssrf
+
+Type: `function`
+
+Decides on the host which addresses the code can reach. It is called with each resolved address and port, and the connection goes ahead only when it returns `true`:
+
+```js
+const ipaddr = require('ipaddr.js')
+
+const fn = isolatedFunction(code, {
+  allow: { permissions: ['net'] },
+  ssrf: address => ipaddr.process(address).range() === 'unicast'
+})
+```
+
+It covers what the code can open:
+
+- TCP connections, `fetch` included. A refused one fails with `ERESERVEDADDRESSRANGE`.
+- UDP datagrams, connected or not. The callback of `send` or `connect` gets the same error, or the socket emits it when there is no callback and something listens for `error`. `socket.connectSync()` cannot wait for the host, so it fails with `EACCES` unless that address and port were allowed before.
+- DNS servers set with `dns.setServers()` or on a `Resolver`. Queries wait for the answer, and fail with the same code when a server is refused. The servers of the system are not checked, so `dns.lookup()` and `dns.resolve()` keep working.
+
+A Unix socket is always refused, and so is joining a multicast group. A name is refused when any address it resolves to is refused. `ssrf` must be synchronous, and it cannot be combined with the `worker` or `child-process` permissions.
+
+#### hosts
+
+Type: `{ host: string, port: string }[]`
+
+The only hosts and ports the code can reach. Anything else fails with `EOUTGOINGREQUEST` and the result has `outgoing: true`. What is listed still goes through [ssrf](#ssrf), which is required.
+
+```js
+const fn = isolatedFunction(code, {
+  allow: { permissions: ['net'] },
+  hosts: [{ host: 'example.com', port: '443' }],
+  ssrf: isPublicAddress
+})
+```
+
 #### Naming your own phases
 
 `profiling.phases` reports where a run spent its time, but `run` is a single number covering everything the code did. When that number is the one you are trying to explain, the code can name spans inside it:

@@ -135,9 +135,11 @@ export interface IsolatedFunctionOptions {
   /** Configuration for allowed permissions and dependencies */
   allow?: AllowOptions
   /**
-   * Called on the host with each address a socket is about to use. Return
-   * true to allow it. Any other result, or a throw, refuses the connection
-   * before the handshake. The function is synchronous: an async function is
+   * Called on the host with each address a TCP or UDP socket is about to use,
+   * and with each DNS server the code sets. Return true to allow it. Any other
+   * result, or a throw, refuses the connection before the handshake, the
+   * datagram before it is sent, or the query. System DNS servers are not
+   * checked, and joining a multicast group is always refused. The function is synchronous: an async function is
    * rejected when the isolate is created. A port string Node accepts arrives
    * as that port number. It cannot be combined with the worker or
    * child-process permissions, and `host` cannot expose `__ssrf`. A name is
@@ -147,8 +149,8 @@ export interface IsolatedFunctionOptions {
   ssrf?: (address: string, port?: number | string) => boolean
   /**
    * Names and addresses the isolate may dial, as `{ host, port }` (`port` is
-   * the decimal string, including the scheme default). Any other dial is
-   * refused. A listed dial still follows `ssrf`. Requires `ssrf`. Omit it
+   * the decimal string, including the scheme default). Any other dial,
+   * datagram or DNS server is refused. A listed dial still follows `ssrf`. Requires `ssrf`. Omit it
    * and every dial is left to `ssrf`.
    */
   hosts?: Array<{ host: string, port: string }>

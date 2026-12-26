@@ -3,6 +3,13 @@
 const dns = require('node:dns')
 const net = require('node:net')
 
+const {
+  createDecisions,
+  createReplace,
+  guardDatagrams,
+  guardResolvers
+} = require('./egress-datagram')
+
 const METHOD = '__ssrf'
 const HOST_DENIED = '*'
 const NESTED = new Set(['child-process', 'child_process', 'worker'])
@@ -54,17 +61,23 @@ const signedAnswer = (privateKey, ssrf) => (address, port) => {
   return signDecision(privateKey, address, port, allowed)
 }
 
-/* install and dialPayload are copied in as source. The child cannot require this file. */
-const install = (method, publicKey, encode, hosts, denied) => {
+/* install and what it is given are copied in as source. The child cannot require this file. */
+const install = ({ method, publicKey, hosts, denied, encode, datagram }) => {
   const net = require('node:net')
   const dns = require('node:dns')
-  const { verify, createPublicKey } = require('node:crypto')
+  const { verify } = require('node:crypto')
   const isIP = net.isIP
   const dnsLookup = dns.lookup
   const ParseURL = globalThis.URL
-  const key = createPublicKey(publicKey)
+  const apply = Reflect.apply
+  const encoder = new TextEncoder()
+  const encodeText = encoder.encode
+  const bytesOf = text => apply(encodeText, encoder, [text])
+  /* Node reads options such as `padding` off the key it is given. Without a
+     prototype, code that defines one on Object.prototype never sees the key. */
+  const key = { __proto__: null, key: bytesOf(publicKey), format: 'pem' }
   const request = process.send.bind(process)
-  const pending = new Map()
+  const pending = { __proto__: null }
   let id = 0
 
   const verified = (address, port, allow, signature) => {
@@ -72,7 +85,7 @@ const install = (method, publicKey, encode, hosts, denied) => {
     try {
       return verify(
         null,
-        Buffer.from(encode(address, port, allow)),
+        bytesOf(encode(address, port, allow)),
         key,
         Buffer.from(signature, 'base64')
       )
@@ -81,19 +94,21 @@ const install = (method, publicKey, encode, hosts, denied) => {
     }
   }
 
+  const settle = (waiting, allow) => {
+    delete pending[waiting.id]
+    waiting.done(allow)
+  }
+
   process.on('message', reply => {
-    if (!reply || !pending.has(reply.id)) return
-    const waiting = pending.get(reply.id)
-    if (reply.failed === true) {
-      pending.delete(reply.id)
-      return waiting.reject(new Error(reply.reason))
-    }
-    const body = reply.value
-    if (body === null || typeof body !== 'object') return
-    const allow = body.allow === true
-    if (!verified(waiting.address, waiting.port, allow, body.sig)) return
-    pending.delete(reply.id)
-    waiting.resolve(allow)
+    if (!reply) return
+    const { id, failed, value } = reply
+    const waiting = pending[id]
+    if (!waiting) return
+    if (failed === true) return settle(waiting, false)
+    if (value === null || typeof value !== 'object') return
+    const { allow, sig } = value
+    if (!verified(waiting.address, waiting.port, allow === true, sig)) return
+    settle(waiting, allow === true)
   })
 
   const portOf = port => {
@@ -108,22 +123,21 @@ const install = (method, publicKey, encode, hosts, denied) => {
     return port
   }
 
+  const check = (address, port, hostname, done) => {
+    const waiting = { id: --id, address, port: portOf(port), done }
+    pending[waiting.id] = waiting
+    const refuse = error => {
+      if (error) settle(waiting, false)
+    }
+    try {
+      request({ id: waiting.id, method, args: [address, waiting.port, hostname ?? null] }, refuse)
+    } catch (error) {
+      refuse(error)
+    }
+  }
+
   const ask = (address, port, hostname) =>
-    new Promise((resolve, reject) => {
-      const messageId = --id
-      const canonical = portOf(port)
-      pending.set(messageId, { resolve, reject, address, port: canonical })
-      try {
-        request({ id: messageId, method, args: [address, canonical, hostname ?? null] }, error => {
-          if (!error) return
-          pending.delete(messageId)
-          reject(error)
-        })
-      } catch (error) {
-        pending.delete(messageId)
-        reject(error)
-      }
-    })
+    new Promise(resolve => check(address, port, hostname, resolve))
 
   const dialKey = (host, port) => {
     const parsed = portOf(port)
@@ -255,12 +269,28 @@ const install = (method, publicKey, encode, hosts, denied) => {
     value: connect,
     writable: false
   })
+
+  const isListed = (host, port) => !limited || allowed.has(dialKey(host, port))
+  const decisions = datagram.createDecisions({ ask: check, isIP, isListed })
+  const replace = datagram.createReplace()
+  datagram.guardDatagrams({ decisions, refused, replace })
+  datagram.guardResolvers({ decisions, isIP, replace })
 }
 
-const preludeFor = (publicKey, hosts) =>
-  `;(${install.toString()})(${JSON.stringify(METHOD)},${JSON.stringify(
-    publicKey
-  )},${dialPayload.toString()},${JSON.stringify(hosts ?? null)},${JSON.stringify(HOST_DENIED)});\n`
+const DATAGRAM_SOURCE = `{${Object.entries({
+  createDecisions,
+  createReplace,
+  guardDatagrams,
+  guardResolvers
+})
+  .map(([name, fn]) => `${name}:${fn}`)
+  .join(',')}}`
+
+/* Strict, so a stack trace cannot hand the code a function from in here. */
+const preludeFor = (publicKey, hosts) => {
+  const values = [METHOD, publicKey, hosts ?? null, HOST_DENIED].map(value => JSON.stringify(value))
+  return `;(() => {'use strict';(${install})({method:${values[0]},publicKey:${values[1]},hosts:${values[2]},denied:${values[3]},encode:${dialPayload},datagram:${DATAGRAM_SOURCE}})})();\n`
+}
 
 const assertCanCheck = (ssrf, { permissions = [], hostMethods } = {}) => {
   if (ssrf !== undefined && typeof ssrf !== 'function') {
