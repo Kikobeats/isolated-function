@@ -33,7 +33,10 @@ const createDecisions = ({ ask, denied, isIP, isListed }) => {
 
   const askAndRecord = (address, port, hostname, done) => {
     ask(address, port, hostname, allow => {
-      if (allow === true) approvedPeers[`${address}\0${Number(port)}`] = true
+      if (allow === true) {
+        const peer = `${address}\0${Number(port)}`
+        approvedPeers[peer] = approvedPeers[`${peer}\0${hostname}`] = true
+      }
       done(allow)
     })
   }
@@ -41,7 +44,7 @@ const createDecisions = ({ ask, denied, isIP, isListed }) => {
   const isApproved = (address, port) => approvedPeers[`${address}\0${port}`] === true
 
   const isReachableAs = (address, port, hostname) =>
-    isListed(hostname, port) && isApproved(address, port)
+    approvedPeers[`${address}\0${port}\0${hostname}`] === true
 
   /* A refusal is forgotten once its callers have it, so the next one asks again. */
   const decide = (address, port, hostname) => {
@@ -333,6 +336,11 @@ const guardResolvers = ({ decisions, isIP, replace }) => {
 
   const createBatch = () => ({ waiting: 0, cancelled: false })
 
+  /* The gate stands until the last query it holds is sent. */
+  const release = (channel, gate) => {
+    if (gateOf(channel) === gate && gate.batch.waiting === 0) setGate(channel, undefined)
+  }
+
   const guardSetServers = native =>
     function (requested) {
       const servers = copyServers(requested)
@@ -358,11 +366,9 @@ const guardResolvers = ({ decisions, isIP, replace }) => {
         const answer = answerOf(checks)
         if (!answer) return
         if (answer.refusal) return settle(latch, answer.refusal)
-        if (gateOf(this) === gate) {
-          native(this, [servers])
-          setGate(this, undefined)
-        }
+        if (gateOf(this) === gate) native(this, [servers])
         settle(latch)
+        release(this, gate)
       }
       for (let check = checks; check !== null; check = check.next) {
         whenSettled(check.decision, open)
@@ -391,6 +397,7 @@ const guardResolvers = ({ decisions, isIP, replace }) => {
       whenSettled(latch, () => {
         batch.waiting--
         const failure = batch.cancelled ? CANCELLED : latch.refusal || native(this, args)
+        if (!latch.refusal) release(this, gate)
         if (failure) args[0].oncomplete(failure)
       })
       return 0

@@ -930,6 +930,47 @@ test('new servers are refused while a query waits, and nothing reaches the syste
   t.deepEqual(await last.drain(), [])
 })
 
+for (const change of ['cancel', 'setServers']) {
+  test(`${change} still reaches a query between the answer and its sending`, async t => {
+    const server = await listen(t, { onMessage: answerDns('192.0.2.7') })
+    const { value } = await run(
+      async (port, change) => {
+        const dns = require('node:dns')
+        const socket = require('node:dgram').createSocket('udp4')
+        await new Promise(resolve => socket.bind(0, resolve))
+        const resolver = new dns.Resolver({ timeout: 2000, tries: 1 })
+        resolver.setServers([`127.0.0.1:${port}`])
+        const query = new Promise(resolve => {
+          resolver.resolve4('a.test', (error, records) => resolve(error ? error.code : records))
+        })
+        const changed = new Promise(resolve => {
+          socket.send('x', port, '127.0.0.1', () => {
+            try {
+              if (change === 'cancel') resolver.cancel()
+              else resolver.setServers(dns.getServers())
+              resolve('accepted')
+            } catch (error) {
+              resolve(error.code)
+            }
+          })
+        })
+        const result = [await changed, await query]
+        socket.close()
+        return result
+      },
+      { ssrf: only(server.port) },
+      server.port,
+      change
+    )
+    t.deepEqual(
+      value,
+      change === 'cancel'
+        ? ['accepted', 'ECANCELLED']
+        : ['ERR_DNS_SET_SERVERS_FAILED', ['192.0.2.7']]
+    )
+  })
+}
+
 test('new servers are refused while a native query is pending', async t => {
   const server = await listen(t)
   const { value } = await run(
@@ -1111,6 +1152,30 @@ test('a listed name does not open its address to a direct send', async t => {
     syncOmitted: sync
   })
   t.true(outgoing)
+  t.deepEqual(await server.drain(), ['localhost'])
+})
+
+test('an approval for one listed name is not used for another', async t => {
+  const server = await listen(t)
+  const { value } = await run(
+    async port => {
+      const lookup = (_name, _family, callback) => callback(null, '127.0.0.1', 4)
+      const socket = require('node:dgram').createSocket({ type: 'udp4', lookup })
+      const send = name =>
+        new Promise(resolve => {
+          socket.send(name, port, name, error => resolve(error ? error.code : 'sent'))
+        })
+      const codes = [await send('localhost'), await send('other.invalid')]
+      socket.close()
+      return codes
+    },
+    {
+      ssrf: () => true,
+      hosts: ['localhost', 'other.invalid'].map(host => ({ host, port: String(server.port) }))
+    },
+    server.port
+  )
+  t.deepEqual(value, ['sent', 'ERESERVEDADDRESSRANGE'])
   t.deepEqual(await server.drain(), ['localhost'])
 })
 
