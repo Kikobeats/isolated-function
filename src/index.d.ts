@@ -143,7 +143,8 @@ export interface IsolatedFunctionOptions {
    * synchronous: an async function is rejected when the isolate is created. A
    * port string Node accepts arrives as that port number. It cannot be combined
    * with the worker or child-process permissions, and `host` cannot expose
-   * `__ssrf`. A name is refused when any address it resolves to is refused.
+   * `__ssrf`. A TCP dial of a name is refused when any address it resolves to
+   * is refused; UDP checks the one address it uses.
    * Code granted the addons, ffi or inspector permissions is not held to this
    * check.
    * Omit it and outbound connections stay unrestricted.

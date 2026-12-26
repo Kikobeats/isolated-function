@@ -8,7 +8,7 @@
    anything: each one reads the decision again. The decision is enforced on the
    native handles, where every connection, datagram and query ends. */
 
-const createDecisions = ({ ask, isIP, isListed }) => {
+const createDecisions = ({ ask, denied, isIP, isListed }) => {
   const nextTick = process.nextTick
   const MAX_PORT = 65535
   const decisions = { __proto__: null }
@@ -38,23 +38,44 @@ const createDecisions = ({ ask, isIP, isListed }) => {
     })
   }
 
+  const isApproved = (address, port) => approvedPeers[`${address}\0${port}`] === true
+
+  const isReachableAs = (address, port, hostname) =>
+    isListed(hostname, port) && isApproved(address, port)
+
+  /* A refusal is forgotten once its callers have it, so the next one asks again. */
   const decide = (address, port, hostname) => {
     const key = `${address}\0${port}\0${hostname}`
     if (decisions[key]) return decisions[key]
     const decision = (decisions[key] = createLatch())
-    askAndRecord(address, port, hostname, allow => {
-      if (allow === true) return settle(decision)
-      const listed = isListed(address, port) || isListed(hostname, port)
-      settle(decision, listed ? 'ERESERVEDADDRESSRANGE' : 'EOUTGOINGREQUEST')
-    })
+    const refuse = code => {
+      delete decisions[key]
+      settle(decision, code)
+    }
+    if (!isListed(hostname, port)) {
+      ask(denied, 0, hostname, () => refuse('EOUTGOINGREQUEST'))
+    } else {
+      askAndRecord(address, port, hostname, allow => {
+        if (allow === true) return settle(decision)
+        refuse('ERESERVEDADDRESSRANGE')
+      })
+    }
     return decision
   }
 
-  const isApproved = (address, port) => approvedPeers[`${address}\0${port}`] === true
-
   const isPeer = (address, port) => isIP(address) !== 0 && port <= MAX_PORT
 
-  return { askAndRecord, createLatch, decide, isApproved, isPeer, settle, whenSettled }
+  return {
+    askAndRecord,
+    createLatch,
+    decide,
+    isApproved,
+    isListed,
+    isPeer,
+    isReachableAs,
+    settle,
+    whenSettled
+  }
 }
 
 const createReplace = () => {
@@ -116,7 +137,7 @@ const guardStreams = ({ decisions, replace }) => {
 }
 
 const guardDatagrams = ({ decisions, refused, replace }) => {
-  const { decide, isApproved, isPeer, whenSettled } = decisions
+  const { decide, isApproved, isListed, isPeer, isReachableAs, whenSettled } = decisions
   const { Socket, createSocket } = require('node:dgram')
   const { EACCES, ECANCELED, EINVAL } = require('node:os').constants.errno
   const { defineProperty, getOwnPropertySymbols, getPrototypeOf, setPrototypeOf } = Object
@@ -153,12 +174,14 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
       for (let index = 0; index < count; index++) list[index] = buffers[index]
 
       const send = () => native(this, [req, list, count, port, address, hasCallback])
-      if (isApproved(address, port)) return send()
-
       const name = req.address || address
+      if (isReachableAs(address, port, name)) return send()
+
       const decision = decide(address, port, name)
       whenSettled(decision, () => {
-        if (!isApproved(address, port)) return fail(this, req, refused(name, decision.refusal))
+        if (!isReachableAs(address, port, name)) {
+          return fail(this, req, refused(name, decision.refusal))
+        }
         const status = this.fd < 0 ? -ECANCELED : send()
         if (status === 0 || typeof req.oncomplete !== 'function') return
         if (status > 0) req.oncomplete(0, status - 1)
@@ -223,6 +246,27 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
     }
     return result
   }
+
+  /* `connectSync` takes an address as it is, so `hosts` has to list that
+     address. The native guard cannot tell it from a resolved name. */
+  const { connectSync } = Socket.prototype
+  if (connectSync) {
+    defineProperty(Socket.prototype, 'connectSync', {
+      __proto__: null,
+      configurable: false,
+      enumerable: true,
+      value (port, address) {
+        const peer = address || (this.type === 'udp4' ? '127.0.0.1' : '::1')
+        if (!isListed(peer, Number(port))) {
+          decide(peer, Number(port), peer)
+          throw refused(peer, 'EOUTGOINGREQUEST')
+        }
+        return apply(connectSync, this, [port, address])
+      },
+      writable: false
+    })
+  }
+
   defineProperty(Socket.prototype, 'connect', {
     __proto__: null,
     configurable: false,

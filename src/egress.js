@@ -190,7 +190,7 @@ const install = ({ method, publicKey, hosts, denied, encode, handles }) => {
   }
 
   const isListed = (host, port) => !limited || allowed.has(dialKey(host, port))
-  const decisions = handles.createDecisions({ ask: check, isIP, isListed })
+  const decisions = handles.createDecisions({ ask: check, denied, isIP, isListed })
   const ask = (address, port, hostname) =>
     new Promise(resolve => decisions.askAndRecord(address, port, hostname, resolve))
 

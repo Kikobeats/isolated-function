@@ -498,7 +498,7 @@ It covers what the code can open:
 - UDP datagrams, connected or not. The callback of `send` or `connect` gets the same error, or the socket emits it when there is no callback and something listens for `error`. `socket.connectSync()` cannot wait for the host, so it fails with `EACCES` unless that address and port were allowed before.
 - DNS servers set with `dns.setServers()` or on a `Resolver`. Queries wait for the answer, and fail with the same code when a server is refused. The servers of the system are not checked, so `dns.lookup()` and `dns.resolve()` keep working.
 
-A Unix socket is always refused, and so is joining a multicast group. A name is refused when any address it resolves to is refused. `ssrf` must be synchronous, and it cannot be combined with the `worker` or `child-process` permissions.
+A Unix socket is always refused, and so is joining a multicast group. A TCP connection to a name is refused when any address the name resolves to is refused. UDP uses one of those addresses, and that one is checked. `ssrf` must be synchronous, and it cannot be combined with the `worker` or `child-process` permissions.
 
 Code granted the `addons`, `ffi` or `inspector` [permissions](#allow) is not held to these checks. Do not grant them to code you do not trust.
 

@@ -1051,11 +1051,110 @@ test('a refusal names what was dialed, and what is listed is a reserved address'
     )
     return value
   }
-  const [byAddress] = await listing('127.0.0.1')
-  t.is(byAddress.code, 'ERESERVEDADDRESSRANGE')
+  const [unlisted] = await listing('127.0.0.1')
+  t.is(unlisted.code, 'EOUTGOINGREQUEST')
   const [byName, omitted] = await listing('localhost')
   t.is(byName.code, 'ERESERVEDADDRESSRANGE')
   t.true(omitted.message.includes('127.0.0.1'), omitted.message)
+})
+
+test('a listed name does not open its address to a direct send', async t => {
+  const server = await listen(t)
+  const { value, outgoing } = await run(
+    async port => {
+      const dgram = require('node:dgram')
+      const codeOf = (socket, act) =>
+        new Promise(resolve => {
+          act(error => resolve(error ? error.code : 'ok'))
+        }).finally(() => socket.close())
+      const send = host => {
+        const socket = dgram.createSocket('udp4')
+        return codeOf(socket, done => socket.send(host, port, host, done))
+      }
+      const connect = host => {
+        const socket = dgram.createSocket('udp4')
+        return codeOf(socket, done => socket.connect(port, host, done))
+      }
+      const connectSync = (...target) => {
+        const socket = dgram.createSocket('udp4')
+        if (!socket.connectSync) return socket.close()
+        try {
+          socket.connectSync(port, ...target)
+          return 'ok'
+        } catch (error) {
+          return error.code
+        } finally {
+          socket.close()
+        }
+      }
+      return {
+        name: await send('localhost'),
+        address: await send('127.0.0.1'),
+        connectAddress: await connect('127.0.0.1'),
+        sync: connectSync('127.0.0.1'),
+        syncOmitted: connectSync()
+      }
+    },
+    { ssrf: () => true, hosts: [{ host: 'localhost', port: String(server.port) }] },
+    server.port
+  )
+  const sync = dgram.Socket.prototype.connectSync ? 'EOUTGOINGREQUEST' : undefined
+  t.deepEqual(value, {
+    name: 'ok',
+    address: 'EOUTGOINGREQUEST',
+    connectAddress: 'EOUTGOINGREQUEST',
+    sync,
+    syncOmitted: sync
+  })
+  t.true(outgoing)
+  t.deepEqual(await server.drain(), ['localhost'])
+})
+
+test('a listed address can be connected to at once', async t => {
+  const server = await listen(t)
+  const { value } = await run(
+    async port => {
+      const dgram = require('node:dgram')
+      const socket = dgram.createSocket('udp4')
+      await new Promise(resolve => socket.send('a', port, '127.0.0.1', resolve))
+      socket.close()
+      const tied = dgram.createSocket('udp4')
+      tied.connectSync?.(port, '127.0.0.1')
+      tied.close()
+      return 'done'
+    },
+    { ssrf: () => true, hosts: [{ host: '127.0.0.1', port: String(server.port) }] },
+    server.port
+  )
+  t.is(value, 'done')
+})
+
+test('a refusal after a failed host reply is not remembered', async t => {
+  const server = await listen(t)
+  const { value } = await run(
+    async port => {
+      const native = process._send
+      let asked = 0
+      process._send = function (message, ...rest) {
+        if (message?.method === '__ssrf' && asked++ === 0) {
+          process.nextTick(() => process.emit('message', { id: message.id, failed: true }))
+          return true
+        }
+        return Reflect.apply(native, this, [message, ...rest])
+      }
+      const socket = require('node:dgram').createSocket('udp4')
+      const send = () =>
+        new Promise(resolve => {
+          socket.send('x', port, '127.0.0.1', error => resolve(error ? error.code : 'sent'))
+        })
+      const codes = [await send(), await send()]
+      socket.close()
+      return codes
+    },
+    { ssrf: only(server.port) },
+    server.port
+  )
+  t.deepEqual(value, ['ERESERVEDADDRESSRANGE', 'sent'])
 })
 
 test('a send nobody waits for can be closed or fail while the host decides', async t => {
