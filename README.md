@@ -500,7 +500,7 @@ It covers what the code can open:
 
 A Unix socket is always refused, and so is joining a multicast group. A name is refused when any address it resolves to is refused. `ssrf` must be synchronous, and it cannot be combined with the `worker` or `child-process` permissions.
 
-The `addons`, `ffi` and `inspector` [permissions](#allow) let the code reach the network without passing these checks. Do not grant them to code you do not trust.
+Code granted the `addons`, `ffi` or `inspector` [permissions](#allow) is not held to these checks. Do not grant them to code you do not trust.
 
 #### hosts
 

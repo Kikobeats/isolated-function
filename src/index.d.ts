@@ -141,11 +141,11 @@ export interface IsolatedFunctionOptions {
    * datagram before it is sent, or the query. System DNS servers are not
    * checked, and joining a multicast group is always refused. The function is
    * synchronous: an async function is rejected when the isolate is created. A
-   * port string Node accepts arrives as that port number. The addons, ffi and
-   * inspector permissions reach the network without passing this check. It
-   * cannot be combined with the worker or
-   * child-process permissions, and `host` cannot expose `__ssrf`. A name is
-   * refused when any address it resolves to is refused.
+   * port string Node accepts arrives as that port number. It cannot be combined
+   * with the worker or child-process permissions, and `host` cannot expose
+   * `__ssrf`. A name is refused when any address it resolves to is refused.
+   * Code granted the addons, ffi or inspector permissions is not held to this
+   * check.
    * Omit it and outbound connections stay unrestricted.
    */
   ssrf?: (address: string, port?: number | string) => boolean
