@@ -1092,7 +1092,13 @@ for (const order of ['allowed first', 'refused first']) {
           resolver.resolve4('a.test', (error, records) => resolve(error ? error.code : records))
         })
       },
-      { ssrf: only(good.port) },
+      /* The refused answer is slow, so the allowed one reaches the child alone. */
+      {
+        ssrf: (address, port) => {
+          if (port === bad.port) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+          return only(good.port)(address, port)
+        }
+      },
       ...ports
     )
     t.is(value, 'ERESERVEDADDRESSRANGE')
