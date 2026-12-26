@@ -781,6 +781,40 @@ test('a connection the host never approved is refused on the handle', async t =>
   t.is(connections, 0)
 })
 
+test('the TCP handle reads an address and a port only once', async t => {
+  const server = net.createServer(socket => socket.destroy())
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.teardown(() => server.close())
+  const { port } = server.address()
+  const { value } = await run(
+    async port => {
+      const net = require('node:net')
+      await new Promise(resolve => {
+        const approved = net.connect(port, '127.0.0.1', () => {
+          approved.destroy()
+          resolve()
+        })
+      })
+      const socket = new net.Socket()
+      socket.connect({ port, host: 'sample.invalid', lookup: () => {} })
+      const { _handle: handle } = socket
+      socket.destroy()
+      const twoFaced = (shown, used) => {
+        let reads = 0
+        return { toString: () => String(reads++ === 0 ? shown : used), valueOf: () => used }
+      }
+      return {
+        port: handle.connect({}, '127.0.0.1', { toString: () => String(port), valueOf: () => 1 }),
+        address: handle.connect({}, twoFaced('192.0.2.1', '127.0.0.1'), port)
+      }
+    },
+    { ssrf: (address, target) => address === '127.0.0.1' && target === port },
+    port
+  )
+  const { EACCES } = require('node:os').constants.errno
+  t.deepEqual(value, { port: -EACCES, address: -EACCES })
+})
+
 test('a send queued before a connect to the same name does not take its check', async t => {
   const first = await listen(t)
   const second = await listen(t)
