@@ -1,6 +1,7 @@
 'use strict'
 
 const { readFileSync, rmSync } = require('node:fs')
+const { deserializeError } = require('serialize-error')
 const path = require('node:path')
 
 const guardedThread = require('./guarded-thread')
@@ -8,12 +9,6 @@ const guardedThread = require('./guarded-thread')
 const WORKER = path.join(__dirname, 'install-worker.js')
 
 const UPM_LOCKS = ['.upm.editing', path.join('node_modules', '.upm.linking')]
-
-const toError = ({ name, message, stack, code }) => {
-  const error = Object.assign(new Error(message), { name, stack })
-  if (code !== undefined) error.code = code
-  return error
-}
 
 const stoppedError = () => new Error('The install thread stopped')
 
@@ -63,7 +58,7 @@ module.exports = ssrf => {
 
     worker.on('message', ({ id, result, error }) => {
       const install = take(id)
-      if (error) install?.reject(toError(error))
+      if (error) install?.reject(deserializeError(error))
       else install?.resolve(result)
     })
     let failure

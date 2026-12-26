@@ -9,7 +9,8 @@ const {
   writeFileSync
 } = require('node:fs')
 const { setTimeout } = require('node:timers/promises')
-const { execFileSync } = require('node:child_process')
+const { execFile, execFileSync } = require('node:child_process')
+const { promisify } = require('node:util')
 const { createServer } = require('node:http')
 const { once } = require('node:events')
 const { tmpdir } = require('node:os')
@@ -246,6 +247,87 @@ test('installSsrf › keeps the code of an install error', async t => {
     installer.add(['is-number@99.0.0'], { dir: projectDir(t), minReleaseAge: 0 }),
     { code: 'ETARGET', message: /^No matching version found/ }
   )
+})
+
+test('installSsrf › keeps the cause and the other properties of an install error', async t => {
+  const installer = createGuardedInstaller(isPublic)
+  t.teardown(installer.close)
+  const add = spec => installer.add([spec], { dir: projectDir(t), minReleaseAge: 0 })
+  const unknown = await t.throwsAsync(add('is-number@99.0.0'))
+  t.truthy(unknown.wanted)
+  const refused = await t.throwsAsync(add(`local-pkg@http://${LOOPBACK}:1/pkg.tgz`))
+  t.truthy(refused.cause.message)
+})
+
+test('installSsrf › decides on every form of connect, and refuses a local socket', async t => {
+  const server = await serve(t, send('ok'))
+  const asked = []
+  const ask = startThread(t, (address, port) => {
+    asked.push(address)
+    return port === server.port
+  })
+  const connect = async (...args) => (await ask({ connect: args })).value
+  t.is(await connect(server.port, LOOPBACK), 'connected')
+  t.is(await connect({ port: server.port, host: LOOPBACK }), 'connected')
+  t.deepEqual(asked, [LOOPBACK, LOOPBACK])
+  t.not(await connect(server.port), 'ERESERVEDADDRESSRANGE')
+  t.true(asked.length > 2)
+  t.is(await connect(1, LOOPBACK), 'ERESERVEDADDRESSRANGE')
+  t.is(await connect('/tmp/isolated-function.sock'), 'ERESERVEDADDRESSRANGE')
+})
+
+const inHost = async (flags, script, env) => {
+  const source = `
+    const guardedThread = require(${JSON.stringify(
+      require.resolve('../../src/compile/guarded-thread')
+    )})
+    const worker = guardedThread(${JSON.stringify(THREAD)}, () => true)
+    worker.once('message', ({ value }) => {
+      console.log(JSON.stringify(value))
+      worker.terminate()
+    })
+    ${script}
+  `
+  const { stdout } = await promisify(execFile)('node', [...flags, '-e', source], {
+    env: { ...process.env, ...env },
+    timeout: 30000
+  })
+  return JSON.parse(stdout)
+}
+
+test('installSsrf › the thread keeps the connection flags of the host', async t => {
+  const flags = [
+    '--use-env-proxy',
+    '--no-use-env-proxy',
+    '--use-system-ca',
+    '--no-use-system-ca',
+    '--network-family-autoselection',
+    '--no-network-family-autoselection',
+    '--insecure-http-parser',
+    '--tls-min-v1.2',
+    '--tls-max-v1.3',
+    '--dns-result-order=ipv4first',
+    '--network-family-autoselection-attempt-timeout',
+    '1000',
+    '--max-http-header-size',
+    '32000'
+  ]
+  const execArgv = await inHost(
+    ['--expose-gc', ...flags],
+    'worker.postMessage({ execArgv: true })'
+  )
+  t.deepEqual(execArgv.slice(0, -2), flags)
+  t.is(execArgv.at(-2), '--require')
+})
+
+test('installSsrf › the thread sends requests through the proxy the host was told to use', async t => {
+  const proxy = await serve(t, send('via proxy'))
+  const value = await inHost(
+    ['--use-env-proxy'],
+    "worker.postMessage({ url: 'http://registry.invalid/' })",
+    { HTTP_PROXY: proxy.url, http_proxy: proxy.url, NO_PROXY: '', no_proxy: '' }
+  )
+  t.is(value, 'via proxy')
 })
 
 const interruptInstall = async (t, lockOwner) => {

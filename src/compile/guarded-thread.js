@@ -13,6 +13,15 @@ const path = require('node:path')
 const CHANNEL = 'isolated-function:install-guard'
 const GUARD = path.join(__dirname, 'install-guard.js')
 
+const CONNECTION_FLAG =
+  /^--((no-)?(use-env-proxy|use-system-ca|network-family-autoselection|insecure-http-parser)|tls-(min|max)-v1\.\d|(dns-result-order|network-family-autoselection-attempt-timeout|max-http-header-size)(=.*)?)$/
+
+const FLAG_AWAITING_VALUE =
+  /^--(dns-result-order|network-family-autoselection-attempt-timeout|max-http-header-size)$/
+
+const connectionFlags = argv =>
+  argv.filter((arg, index) => CONNECTION_FLAG.test(arg) || FLAG_AWAITING_VALUE.test(argv[index - 1]))
+
 const withEnvironmentData = (key, value, fn) => {
   const previous = getEnvironmentData(key)
   setEnvironmentData(key, value)
@@ -32,7 +41,9 @@ const decide = (ssrf, address, port) => {
 }
 
 /* The thread and every thread it starts preload the guard: a worker inherits
-   both `execArgv` and the environment data of the thread that starts it. */
+   both `execArgv` and the environment data of the thread that starts it. Node
+   refuses some of the host's flags for a worker, so only those that change how
+   a connection is made are passed on. */
 module.exports = (file, ssrf) => {
   const name = `${CHANNEL}:${randomUUID()}`
   const channel = new BroadcastChannel(name)
@@ -45,7 +56,10 @@ module.exports = (file, ssrf) => {
   const worker = withEnvironmentData(
     CHANNEL,
     name,
-    () => new Worker(file, { env: SHARE_ENV, execArgv: ['--require', GUARD] })
+    () => {
+      const execArgv = [...connectionFlags(process.execArgv), '--require', GUARD]
+      return new Worker(file, { env: SHARE_ENV, execArgv })
+    }
   )
   worker.once('exit', () => channel.close())
   return worker

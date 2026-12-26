@@ -43,17 +43,19 @@ const guardedLookup = (lookup, port) => (hostname, options, callback) =>
 const { connect } = net.Socket.prototype
 
 net.Socket.prototype.connect = function (...args) {
-  const [options, onConnect] = Array.isArray(args[0]) ? args[0] : args
-  const { host, path } = options
-  const port = Number(options.port)
+  const [options, onConnect] = Array.isArray(args[0]) ? args[0] : net._normalizeArgs(args)
 
-  if (path || !host) {
-    process.nextTick(() => this.destroy(refusal(path ?? 'localhost')))
+  if (options.path) {
+    process.nextTick(() => this.destroy(refusal(options.path)))
     return this
   }
 
+  const host = options.host || 'localhost'
+  const port = Number(options.port)
+
   if (!net.isIP(host)) {
-    return connect.call(this, { ...options, lookup: guardedLookup(options.lookup ?? dns.lookup, port) }, onConnect)
+    const lookup = guardedLookup(options.lookup ?? dns.lookup, port)
+    return connect.call(this, { ...options, lookup }, onConnect)
   }
 
   this.connecting = true
