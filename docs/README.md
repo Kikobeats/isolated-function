@@ -176,7 +176,7 @@ Installation runs in-process through [upm](https://github.com/unjs/upm), so no p
 
 ## Restricting allowed dependencies
 
-If the code is untrusted, do not let it install arbitrary packages. Use `allow.dependencies` to define the packages it may use:
+If the code is untrusted, do not let it install arbitrary packages. Use `allow.dependencies` to define the packages it may use. Node.js builtins, with or without `node:`, are never installed, so the list does not apply to them: what they can do is restricted by [permissions](#granting-specific-permissions).
 
 ```js
 const fn = isolatedFunction(

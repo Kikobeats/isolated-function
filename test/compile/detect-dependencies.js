@@ -219,11 +219,12 @@ test('every Node builtin is not installed, with or without node:', t => {
 })
 
 test('a name that is a builtin only with node: stays an npm package', t => {
-  t.deepEqual(detectDependencies(requireEach(['sea', 'sqlite', 'test', 'test/reporters'])), [
+  t.deepEqual(detectDependencies(requireEach(['sea', 'sqlite', 'test'])), [
     'sea@latest',
     'sqlite@latest',
     'test@latest'
   ])
+  t.deepEqual(detectDependencies("require('test/reporters')"), ['test@latest'])
 })
 
 test('a subpath Node does not have stays an npm package', t => {
