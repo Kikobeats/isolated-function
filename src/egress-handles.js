@@ -122,7 +122,7 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
   const { defineProperty, getOwnPropertySymbols, getPrototypeOf, setPrototypeOf } = Object
   const apply = Reflect.apply
   const ADDRESSED_SEND_ARGS = 6
-  const BIND_STATE_BOUND = 2
+  const BIND_STATE_UNBOUND = 0
 
   const symbolOf = (object, name) =>
     getOwnPropertySymbols(object).find(symbol => symbol.description === name)
@@ -155,7 +155,7 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
       const send = () => native(this, [req, list, count, port, address, hasCallback])
       if (isApproved(address, port)) return send()
 
-      const name = typeof req.address === 'string' && req.address !== '' ? req.address : address
+      const name = req.address || address
       const decision = decide(address, port, name)
       whenSettled(decision, () => {
         if (!isApproved(address, port)) return fail(this, req, refused(name, decision.refusal))
@@ -189,9 +189,12 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
     if (!handle) return apply(connect, this, args)
 
     const port = Number(args[0])
-    const askDuring = run => {
+    let lookedUp = false
+    const askDuring = (run, ownLookups = 0) => {
       const { lookup } = handle
       handle.lookup = (name, done) => {
+        if (ownLookups-- > 0) return lookup(name, done)
+        lookedUp = true
         lookup(name, (error, address) => {
           if (error || !isPeer(address, port)) return done(error, address)
           const decision = decide(address, port, name || address)
@@ -208,15 +211,16 @@ const guardDatagrams = ({ decisions, refused, replace }) => {
       }
     }
 
-    /* An unbound socket looks up its own address first, and queues the connect. */
-    if (this[STATE].bindState === BIND_STATE_BOUND) {
-      return askDuring(() => apply(connect, this, args))
+    /* An unbound socket looks up its own address first. Unless that answers at
+       once, the connect is queued until it has. */
+    const ownLookups = this[STATE].bindState === BIND_STATE_UNBOUND ? 1 : 0
+    const result = askDuring(() => apply(connect, this, args), ownLookups)
+    if (!lookedUp) {
+      const { queue } = this[STATE]
+      const last = queue.length - 1
+      const queued = queue[last]
+      queue[last] = () => askDuring(queued)
     }
-    const result = apply(connect, this, args)
-    const { queue } = this[STATE]
-    const last = queue.length - 1
-    const queued = queue[last]
-    queue[last] = () => askDuring(queued)
     return result
   }
   defineProperty(Socket.prototype, 'connect', {
@@ -235,7 +239,6 @@ const guardResolvers = ({ decisions, isIP, replace }) => {
   const { getOwnPropertyNames, getPrototypeOf, setPrototypeOf } = Object
   const apply = Reflect.apply
   const { get, set } = WeakMap.prototype
-  const NO_USABLE_SERVER = 'ECONNREFUSED'
   const CANCELLED = 'ECANCELLED'
   /* What c-ares answers to new servers while queries are pending. */
   const SERVERS_BUSY = -1000
@@ -296,9 +299,8 @@ const guardResolvers = ({ decisions, isIP, replace }) => {
 
       const checks = askForServers(servers)
       if (checks === null) {
-        const status = native(this, [servers])
-        if (status === 0) setGate(this, undefined)
-        return status
+        setGate(this, undefined)
+        return native(this, [servers])
       }
 
       /* Until the host answers, the channel holds no server a query could reach. */
@@ -310,10 +312,10 @@ const guardResolvers = ({ decisions, isIP, replace }) => {
       setGate(this, gate)
       const open = () => {
         const answer = answerOf(checks)
-        if (latch.settled || !answer) return
+        if (!answer) return
         if (answer.refusal) return settle(latch, answer.refusal)
         if (gateOf(this) === gate) {
-          if (native(this, [servers]) !== 0) return settle(latch, NO_USABLE_SERVER)
+          native(this, [servers])
           setGate(this, undefined)
         }
         settle(latch)

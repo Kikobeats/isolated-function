@@ -363,6 +363,10 @@ test('the handle under a socket is held to the same check', async t => {
         send6: await raw('send6', port, '::1'),
         wrappedPort: await raw('send', port + 65536, '127.0.0.1'),
         name: await raw('send', port, 'localhost'),
+        connectToName: handle.connect('localhost', port),
+        serversByName: new (require('node:dns').Resolver)()._handle.setServers([
+          [4, 'localhost', 53]
+        ]),
         connect: handle.connect('127.0.0.1', port),
         connect6: handle.connect6('::ffff:127.0.0.1', port),
         sync: codeOf(() => socket.connectSync?.(port, '127.0.0.1')),
@@ -382,6 +386,8 @@ test('the handle under a socket is held to the same check', async t => {
     send6: 'ERESERVEDADDRESSRANGE',
     wrappedPort: -EINVAL,
     name: -EINVAL,
+    connectToName: -EINVAL,
+    serversByName: -EINVAL,
     connect: -EACCES,
     connect6: -EACCES,
     sync: dgram.Socket.prototype.connectSync ? 'EACCES' : undefined,
@@ -916,6 +922,222 @@ test('a DNS server set with port 0 is checked as port 53', async t => {
     { ssrf }
   )
   t.deepEqual(asked, ['192.0.2.1 53'])
+})
+
+test('datagrams waiting for one answer ask the host once', async t => {
+  const server = await listen(t)
+  const { value } = await run(
+    async port => {
+      let asked = 0
+      const native = process._send
+      process._send = function (message, ...rest) {
+        if (message?.method === '__ssrf') asked++
+        return Reflect.apply(native, this, [message, ...rest])
+      }
+      const socket = require('node:dgram').createSocket('udp4')
+      await new Promise(resolve => socket.bind(0, resolve))
+      const send = () =>
+        new Promise(resolve => socket.send('x', port, '127.0.0.1', error => resolve(error?.code)))
+      await Promise.all([send(), send(), send()])
+      socket.close()
+      return asked
+    },
+    { ssrf: only(server.port) },
+    server.port
+  )
+  t.is(value, 1)
+})
+
+test('an approved peer is sent to without waiting', async t => {
+  const server = await listen(t)
+  const { value } = await run(
+    async port => {
+      const socket = require('node:dgram').createSocket('udp4')
+      await new Promise(resolve => socket.bind(0, resolve))
+      await new Promise(resolve => socket.send('a', port, '127.0.0.1', resolve))
+      const { handle } = Object.getOwnPropertySymbols(socket)
+        .map(symbol => socket[symbol])
+        .find(value => value?.handle)
+      const { send } = handle
+      const status = await new Promise(resolve => {
+        handle.send = (...args) => {
+          delete handle.send
+          const status = send.apply(handle, args)
+          resolve(status)
+          return status
+        }
+        socket.send('bc', port, '127.0.0.1')
+      })
+      socket.close()
+      return status
+    },
+    { ssrf: only(server.port) },
+    server.port
+  )
+  t.is(value, 3)
+  t.deepEqual(await server.drain(), ['a', 'bc'])
+})
+
+test('a refusal names what was dialed, and what is listed is a reserved address', async t => {
+  const server = await listen(t)
+  const probe = async port => {
+    const send = host =>
+      new Promise(resolve => {
+        const socket = require('node:dgram').createSocket('udp4')
+        socket.send('x', port, host, error => {
+          socket.close()
+          resolve({ code: error.code, message: error.message })
+        })
+      })
+    return [await send('localhost'), await send('')]
+  }
+  const listing = async host => {
+    const { value } = await run(
+      probe,
+      { ssrf: () => false, hosts: [{ host, port: String(server.port) }] },
+      server.port
+    )
+    return value
+  }
+  const [byAddress] = await listing('127.0.0.1')
+  t.is(byAddress.code, 'ERESERVEDADDRESSRANGE')
+  const [byName, omitted] = await listing('localhost')
+  t.is(byName.code, 'ERESERVEDADDRESSRANGE')
+  t.true(omitted.message.includes('127.0.0.1'), omitted.message)
+})
+
+test('a send nobody waits for can be closed or fail while the host decides', async t => {
+  const server = await listen(t)
+  const { isFulfilled, value } = await run(
+    async port => {
+      const dgram = require('node:dgram')
+      const bound = async () => {
+        const socket = dgram.createSocket('udp4')
+        await new Promise(resolve => socket.bind(0, resolve))
+        return socket
+      }
+      const closed = await bound()
+      closed.send('x', port, '127.0.0.1')
+      setImmediate(() => closed.close())
+      const refusedByNode = await bound()
+      refusedByNode.send('x', port, '255.255.255.255')
+      await new Promise(resolve => setTimeout(resolve, 500))
+      refusedByNode.close()
+      return 'done'
+    },
+    { ssrf: () => true },
+    server.port
+  )
+  t.true(isFulfilled, value?.message)
+  t.is(value, 'done')
+})
+
+test('connect keeps what Node does with a closed socket and a failed lookup', async t => {
+  const asked = []
+  const ssrf = address => {
+    asked.push(address)
+    return true
+  }
+  const { value } = await run(
+    async () => {
+      const dgram = require('node:dgram')
+      const closed = dgram.createSocket('udp4')
+      closed.close()
+      let closedCode
+      try {
+        closed.connect(53, '127.0.0.1')
+      } catch (error) {
+        closedCode = error.code
+      }
+      const connectWith = answer =>
+        new Promise(resolve => {
+          const lookup = (name, _family, callback) =>
+            Reflect.apply(callback, null, name === 'custom.test' ? answer : [null, '127.0.0.1', 4])
+          const socket = dgram.createSocket({ type: 'udp4', lookup })
+          socket.connect(53, 'custom.test', error => {
+            socket.close()
+            resolve(error ? error.code : 'connected')
+          })
+        })
+      const failure = Object.assign(new Error('no'), { code: 'ENOTFOUND' })
+      return {
+        closed: closedCode,
+        failed: await connectWith([failure, '127.0.0.1', 4]),
+        notAnAddress: await connectWith([null, 'nope', 4]),
+        answeredAtOnce: await connectWith([null, '127.0.0.2', 4])
+      }
+    },
+    { ssrf }
+  )
+  t.deepEqual(value, {
+    closed: 'ERR_SOCKET_DGRAM_NOT_RUNNING',
+    failed: 'ENOTFOUND',
+    notAnAddress: 'EINVAL',
+    answeredAtOnce: 'connected'
+  })
+  t.deepEqual(asked, ['127.0.0.2'])
+})
+
+for (const order of ['allowed first', 'refused first']) {
+  test(`one refused server refuses them all, ${order}`, async t => {
+    const good = await listen(t, { onMessage: answerDns('192.0.2.7') })
+    const bad = await listen(t, { onMessage: answerDns('192.0.2.8') })
+    const ports = order === 'allowed first' ? [good.port, bad.port] : [bad.port, good.port]
+    const { value } = await run(
+      async (first, second) => {
+        const dns = require('node:dns')
+        const resolver = new dns.Resolver({ timeout: 500, tries: 1 })
+        resolver.setServers([`127.0.0.1:${first}`, `127.0.0.1:${second}`])
+        return new Promise(resolve => {
+          resolver.resolve4('a.test', (error, records) => resolve(error ? error.code : records))
+        })
+      },
+      { ssrf: only(good.port) },
+      ...ports
+    )
+    t.is(value, 'ERESERVEDADDRESSRANGE')
+    t.deepEqual(await good.drain(), [])
+    t.deepEqual(await bad.drain(), [])
+  })
+}
+
+test('a refused server can be replaced', async t => {
+  const server = await listen(t, { onMessage: answerDns('192.0.2.7') })
+  const { value } = await run(
+    async port => {
+      const dns = require('node:dns')
+      const resolver = new dns.promises.Resolver({ timeout: 2000, tries: 1 })
+      resolver.cancel()
+      resolver.setServers(['192.0.2.1'])
+      const refused = await resolver.resolve4('a.test').catch(error => error.code)
+      resolver.setServers([`127.0.0.1:${port}`])
+      return [refused, await resolver.resolve4('a.test')]
+    },
+    { ssrf: only(server.port) },
+    server.port
+  )
+  t.deepEqual(value, ['ERESERVEDADDRESSRANGE', ['192.0.2.7']])
+})
+
+test('a dial still settles after the channel is gone', async t => {
+  const { value } = await run(
+    async () => {
+      process.emit('message')
+      process.disconnect()
+      return new Promise(resolve => {
+        const socket = require('node:net').connect(80, '192.0.2.1')
+        socket.on('error', error => resolve(error.code))
+        setTimeout(() => resolve('hung'), 2000).unref()
+      })
+    },
+    { ssrf: () => true }
+  )
+  t.is(value, 'ERESERVEDADDRESSRANGE')
+})
+
+test('ssrf runs without the net permission', async t => {
+  const { value } = await run(() => 1, { ssrf: () => true, allow: { permissions: [] } })
+  t.is(value, 1)
 })
 
 test('omitted ssrf does not intercept datagrams or DNS servers', async t => {
