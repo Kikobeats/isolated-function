@@ -1133,6 +1133,24 @@ test('a listed address can be connected to at once', async t => {
   t.is(value, 'done')
 })
 
+test('connectSync without an address is the loopback of its family', async t => {
+  const server = await listen(t, { type: 'udp6', host: '::1' })
+  const { value } = await run(
+    async port => {
+      const socket = require('node:dgram').createSocket('udp6')
+      await new Promise(resolve => socket.send('a', port, '::1', resolve))
+      socket.close()
+      const tied = require('node:dgram').createSocket('udp6')
+      tied.connectSync?.(port)
+      tied.close()
+      return 'done'
+    },
+    { ssrf: () => true, hosts: [{ host: '::1', port: String(server.port) }] },
+    server.port
+  )
+  t.is(value, 'done')
+})
+
 test('a refused connectSync marks the run as outgoing', async t => {
   const { value, outgoing } = await run(
     () => {
