@@ -930,6 +930,37 @@ test('new servers are refused while a query waits, and nothing reaches the syste
   t.deepEqual(await last.drain(), [])
 })
 
+for (const when of ['approved', 'answered']) {
+  test(`once ${when}, a custom server list throws what Node throws`, async t => {
+    const server = await listen(t, { onMessage: answerDns('192.0.2.7') })
+    const { value } = await run(
+      async (port, when) => {
+        const dns = require('node:dns')
+        const resolver = new dns.Resolver({ timeout: 2000, tries: 1 })
+        resolver.setServers([`127.0.0.1:${port}`])
+        if (when === 'answered') {
+          await new Promise(resolve => resolver.resolve4('a.test', resolve))
+        } else {
+          const socket = require('node:dgram').createSocket('udp4')
+          await new Promise(resolve => socket.connect(port, '127.0.0.1', resolve))
+          await new Promise(resolve => setImmediate(resolve))
+          socket.close()
+        }
+        try {
+          resolver.reverse('nope', () => {})
+          return 'no throw'
+        } catch (error) {
+          return error.code
+        }
+      },
+      { ssrf: only(server.port) },
+      server.port,
+      when
+    )
+    t.is(value, 'EINVAL')
+  })
+}
+
 for (const change of ['cancel', 'setServers']) {
   test(`${change} still reaches a query between the answer and its sending`, async t => {
     const server = await listen(t, { onMessage: answerDns('192.0.2.7') })
