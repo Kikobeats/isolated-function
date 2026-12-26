@@ -1044,15 +1044,16 @@ test('a refusal names what was dialed, and what is listed is a reserved address'
     return [await send('localhost'), await send('')]
   }
   const listing = async host => {
-    const { value } = await run(
+    const { value, outgoing } = await run(
       probe,
       { ssrf: () => false, hosts: [{ host, port: String(server.port) }] },
       server.port
     )
-    return value
+    return Object.assign(value, { outgoing })
   }
-  const [unlisted] = await listing('127.0.0.1')
-  t.is(unlisted.code, 'EOUTGOINGREQUEST')
+  const byAddress = await listing('127.0.0.1')
+  t.is(byAddress[0].code, 'EOUTGOINGREQUEST')
+  t.true(byAddress.outgoing)
   const [byName, omitted] = await listing('localhost')
   t.is(byName.code, 'ERESERVEDADDRESSRANGE')
   t.true(omitted.message.includes('127.0.0.1'), omitted.message)
@@ -1121,12 +1122,35 @@ test('a listed address can be connected to at once', async t => {
       const tied = dgram.createSocket('udp4')
       tied.connectSync?.(port, '127.0.0.1')
       tied.close()
+      const omitted = dgram.createSocket('udp4')
+      omitted.connectSync?.(port)
+      omitted.close()
       return 'done'
     },
     { ssrf: () => true, hosts: [{ host: '127.0.0.1', port: String(server.port) }] },
     server.port
   )
   t.is(value, 'done')
+})
+
+test('a refused connectSync marks the run as outgoing', async t => {
+  const { value, outgoing } = await run(
+    () => {
+      const socket = require('node:dgram').createSocket('udp4')
+      if (!socket.connectSync) return socket.close()
+      try {
+        socket.connectSync(53, '192.0.2.1')
+      } catch (error) {
+        return error.code
+      } finally {
+        socket.close()
+      }
+    },
+    { ssrf: () => true, hosts: [{ host: 'example.com', port: '443' }] }
+  )
+  const exists = Boolean(dgram.Socket.prototype.connectSync)
+  t.is(value, exists ? 'EOUTGOINGREQUEST' : undefined)
+  t.is(Boolean(outgoing), exists)
 })
 
 test('a refusal after a failed host reply is not remembered', async t => {
