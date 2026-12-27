@@ -280,7 +280,7 @@ const storePackage = (cwd, entry, folder, pkg) =>
 
 const link = (target, path) => {
   mkdirSync(dirname(path), { recursive: true })
-  symlinkSync(target, path)
+  symlinkSync(relative(realpathSync(dirname(path)), target), path)
 }
 
 const linkTop = (cwd, folder, dir) => link(dir, join(cwd, 'node_modules', folder))
@@ -446,7 +446,10 @@ testCaseInsensitive('bundleAliases keeps a copy reached through another path cas
   })
   const debugMs = storePackage(cwd, 'ms@2.1.2-z', 'ms', { name: 'ms', version: '2.1.2' })
   link(debugMs, join(dirname(debug), 'ms'))
-  linkTop(cwd, 'debug', debug.replace(`${sep}deps${sep}`, `${sep}DEPS${sep}`))
+  symlinkSync(
+    debug.replace(`${sep}deps${sep}`, `${sep}DEPS${sep}`),
+    join(cwd, 'node_modules', 'debug')
+  )
   const otherCasing = join(dirname(cwd), 'DEPS')
 
   for (const dir of [cwd, otherCasing]) {
