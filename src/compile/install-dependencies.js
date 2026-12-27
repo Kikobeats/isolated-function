@@ -1,6 +1,6 @@
 'use strict'
 
-const { readFileSync, realpathSync, writeFileSync } = require('fs')
+const { existsSync, readFileSync, realpathSync, writeFileSync } = require('fs')
 const upm = require('upm')
 const path = require('path')
 
@@ -72,13 +72,14 @@ const planDependencies = dependencies => {
 
 const samePackageDir = (dir, name) => dir.endsWith(`${path.sep}${name.split('/').join(path.sep)}`)
 
-const packageNodeModules = dir => {
-  const parent = path.dirname(dir)
-  return path.basename(parent).startsWith('@') ? path.dirname(parent) : parent
+const packageLink = (from, name) => {
+  const link = path.join(from, 'node_modules', name)
+  const parent = path.dirname(from)
+  return existsSync(link) || parent === from ? link : packageLink(parent, name)
 }
 
 const dependencyClosure = (cwd, mods) => {
-  const pending = mods.map(mod => path.join(cwd, 'node_modules', mod))
+  const pending = mods.map(mod => packageLink(cwd, mod))
   const visited = new Set()
   const packages = []
   while (pending.length) {
@@ -88,10 +89,12 @@ const dependencyClosure = (cwd, mods) => {
       visited.add(dir)
       const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'))
       packages.push({ dir, name: pkg.name, version: pkg.version })
-      const nodeModules = packageNodeModules(dir)
-      for (const dep of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) {
-        pending.push(path.join(nodeModules, dep))
+      const dependencies = {
+        ...pkg.dependencies,
+        ...pkg.optionalDependencies,
+        ...pkg.peerDependencies
       }
+      for (const name of Object.keys(dependencies)) pending.push(packageLink(dir, name))
     } catch {}
   }
   return packages

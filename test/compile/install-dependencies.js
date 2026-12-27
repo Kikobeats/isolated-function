@@ -366,6 +366,54 @@ test('bundleAliases walks transitive dependencies through a cycle', t => {
   t.deepEqual(aliasesFor(cwd, ['first@1.0.0', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': secondMs })
 })
 
+test('bundleAliases follows peer dependencies', async t => {
+  t.timeout(30_000)
+  const cwd = freshDir(t)
+  const dependencies = ['use-sync-external-store@1.2.0', 'react@18.3.1', 'react@17.0.2']
+  await installDependencies({ dependencies, cwd })
+  const store = realpathSync(join(cwd, 'node_modules', 'use-sync-external-store'))
+  const peer = realpathSync(join(dirname(store), 'react'))
+
+  t.deepEqual(aliasesFor(cwd, dependencies), { '5-react-18.3.1': peer })
+})
+
+test('bundleAliases finds copies bundled inside a package', t => {
+  const cwd = storeWithTwoMs(t)
+  const host = storePackage(cwd, 'host@1.0.0-z', 'host', {
+    name: 'host',
+    version: '1.0.0',
+    dependencies: { inner: '1.0.0' }
+  })
+  const bundle = (folder, pkg) => {
+    const dir = join(host, 'node_modules', folder)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg))
+    return dir
+  }
+  bundle('inner', { name: 'inner', version: '1.0.0', dependencies: { ms: '2.1.2' } })
+  const bundledMs = bundle('ms', { name: 'ms', version: '2.1.2' })
+  linkTop(cwd, 'host', host)
+
+  t.deepEqual(aliasesFor(cwd, ['host@1.0.0', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': bundledMs })
+})
+
+test('bundleAliases skips a dependency that is missing or has a broken manifest', t => {
+  const cwd = storeWithTwoMs(t)
+  const debug = storePackage(cwd, 'debug@4.3.4-z', 'debug', {
+    name: 'debug',
+    version: '4.3.4',
+    dependencies: { missing: '1.0.0', ms: '2.1.2', broken: '1.0.0' }
+  })
+  const debugMs = storePackage(cwd, 'ms@2.1.2-z', 'ms', { name: 'ms', version: '2.1.2' })
+  const broken = storePackage(cwd, 'broken@1.0.0-z', 'broken', {})
+  writeFileSync(join(broken, 'package.json'), '{')
+  link(debugMs, join(dirname(debug), 'ms'))
+  link(broken, join(dirname(debug), 'broken'))
+  linkTop(cwd, 'debug', debug)
+
+  t.deepEqual(aliasesFor(cwd, ['debug@4.3.4', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': debugMs })
+})
+
 test('runs code requiring two versions of one package', async t => {
   t.timeout(30_000)
   const fn = isolatedFunction(() => {
