@@ -469,13 +469,52 @@ The same method and arguments resolve once per run, so asking twice costs one re
 - Each remembered call costs 256 bytes. Calls are remembered by a fixed-size digest of their method and arguments, so large arguments are not held after their call is answered.
 - A call still running is also charged the size of its arguments until it answers.
 - Replies on their way to the isolate are not counted: they leave the host as fast as the isolate reads them.
-- With `ssrf` set, each distinct address, port, and name a dial checks is a remembered call.
+- With `ssrf` set, each distinct address, port, and name checked for a dial, a datagram, or a DNS server is a remembered call.
 
 Once that reaches `memory`, a new call, or one whose answer does not fit, rejects with `the host call results exceed the run memory limit`, and a dial needing a new check is refused. A call already answered still answers. An answer refused for space is not remembered, so the next identical ask runs the method again. Without `memory`, what the host keeps is not limited.
 
 Passing `host` opens an IPC channel to the child. The isolate runs untrusted code and can write to that channel descriptor directly, so treat every argument as untrusted input: a message proves that something in the child asked, never that your code asked. A method absent from `host` is refused without being reached, and a malformed message is ignored.
 
 A call the code starts but never awaits does not take the run down, and a value the channel cannot carry, such as a `BigInt`, rejects that call rather than hanging it.
+
+#### ssrf
+
+Type: `function`
+
+Decides on the host which addresses the code can reach. It is called with each resolved address and port, and the connection goes ahead only when it returns `true`:
+
+```js
+const ipaddr = require('ipaddr.js')
+
+const fn = isolatedFunction(code, {
+  allow: { permissions: ['net'] },
+  ssrf: address => ipaddr.process(address).range() === 'unicast'
+})
+```
+
+It covers what the code can open:
+
+- TCP connections, `fetch` included. A refused one fails with `ERESERVEDADDRESSRANGE`.
+- UDP datagrams, connected or not. The callback of `send` or `connect` gets the same error, or the socket emits it when there is no callback and something listens for `error`. `socket.connectSync()` cannot wait for the host, so it fails with `EACCES` unless that address and port were allowed before.
+- DNS servers set with `dns.setServers()` or on a `Resolver`. Queries wait for the answer, and fail with the same code when a server is refused. The servers of the system are not checked, so `dns.lookup()` and `dns.resolve()` keep working.
+
+A Unix socket is always refused, and so is joining a multicast group. A TCP connection to a name is refused when any address the name resolves to is refused. UDP uses one of those addresses, and that one is checked. `ssrf` must be synchronous, and it cannot be combined with the `worker` or `child-process` permissions.
+
+Code granted the `addons`, `ffi` or `inspector` [permissions](#allow) is not held to these checks. Do not grant them to code you do not trust.
+
+#### hosts
+
+Type: `{ host: string, port: string }[]`
+
+The only hosts and ports the code can reach. Anything else fails with `EOUTGOINGREQUEST` and the result has `outgoing: true`. What is listed still goes through [ssrf](#ssrf), which is required.
+
+```js
+const fn = isolatedFunction(code, {
+  allow: { permissions: ['net'] },
+  hosts: [{ host: 'example.com', port: '443' }],
+  ssrf: isPublicAddress
+})
+```
 
 #### Naming your own phases
 
