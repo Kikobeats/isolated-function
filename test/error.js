@@ -953,6 +953,35 @@ test('no queued callback runs after a crash', async t => {
   await rm(dir, { recursive: true })
 })
 
+test('a large stack of a crash after the result is written whole', async t => {
+  const fn = isolatedFunction(() => {
+    process.stderr.write('')
+    setTimeout(() => {
+      throw Object.assign(new Error('boom later'), { stack: 'x'.repeat(5e6) })
+    }, 10)
+  })
+
+  const error = await t.throwsAsync(fn())
+
+  t.is(error.exitCode, 1)
+  t.is(error.stderr.length, 5e6)
+})
+
+test('a crash that cannot be written rejects without waiting for the timeout', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        require('fs').closeSync(1)
+        setTimeout(() => {
+          throw new Error('boom later')
+        }, 10)
+      }),
+    { timeout: 5000 }
+  )
+
+  await t.throwsAsync(fn(), { name: 'ChildProcessError' })
+})
+
 test('a crash in an exit listener does not replace the reported one', async t => {
   const fn = isolatedFunction(
     () =>
