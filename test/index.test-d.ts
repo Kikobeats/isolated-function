@@ -181,3 +181,4 @@ expectType<IsolatedFn>(
 )
 
 isolatedFunction(() => 1, { execPath: '/usr/local/bin/as-fn' })
+isolatedFunction(() => 1, { tmpdir: '/tmp/tenant-a' })

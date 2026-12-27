@@ -192,12 +192,16 @@ module.exports = ({ tmpdir, nodePaths, esbuild, installSsrf } = {}) => {
       host,
       ssrf,
       hosts,
-      execPath = 'node'
+      execPath = 'node',
+      tmpdir: callTmpdir = tmpdir
     } = {}
   ) => {
     if (!['function', 'string'].includes(typeof snippet)) throw new TypeError('Expected a function')
     if (typeof execPath !== 'string' || execPath.length === 0) {
       throw new TypeError('Expected `execPath` to be a non-empty string')
+    }
+    if (callTmpdir !== undefined && (typeof callTmpdir !== 'string' || callTmpdir.length === 0)) {
+      throw new TypeError('Expected `tmpdir` to be a non-empty string')
     }
     if (hosts !== undefined) {
       if (
@@ -230,7 +234,7 @@ module.exports = ({ tmpdir, nodePaths, esbuild, installSsrf } = {}) => {
     const hasHost = hostMethods !== undefined || checksDials
     if (hostMethods?.length === 0) throw new TypeError('Expected `host` to expose a method')
     const compileOpts = {
-      tmpdir,
+      tmpdir: callTmpdir,
       allow,
       nodePaths,
       esbuild: callEsbuild ?? esbuild,

@@ -18,10 +18,12 @@ const enqueueInstall = (tmpdir, options) => {
   const dir = realpathSync.native(tmpdir)
   const pending = installQueues.get(dir) || Promise.resolve()
   const next = pending.then(() => installDependencies({ ...options, cwd: tmpdir }))
-  installQueues.set(
-    dir,
-    next.catch(() => {})
-  )
+  const tail = next
+    .catch(() => {})
+    .then(() => {
+      if (installQueues.get(dir) === tail) installQueues.delete(dir)
+    })
+  installQueues.set(dir, tail)
   return options.installer ? options.installer.whileOpen(next) : next
 }
 

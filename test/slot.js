@@ -49,6 +49,26 @@ test('different slot code reuses one cached shell build', async t => {
   t.is(second.profiling.phases.install, 0)
 })
 
+test('a call with another tmpdir builds its own shell', async t => {
+  const isolatedFunction = createIsolatedFunction()
+
+  const first = await run(
+    isolatedFunction,
+    SHELL,
+    { slot: 'x => x + 1', tmpdir: ownTmpdir('a') },
+    1
+  )
+  const second = await run(
+    isolatedFunction,
+    SHELL,
+    { slot: 'x => x + 2', tmpdir: ownTmpdir('b') },
+    1
+  )
+
+  t.deepEqual([first.value, second.value], [2, 3])
+  t.is(isolatedFunction.shells.size, 2)
+})
+
 test('concurrent calls share a single shell build', async t => {
   const isolatedFunction = createIsolatedFunction()
 

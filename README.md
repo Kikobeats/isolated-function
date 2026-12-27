@@ -393,6 +393,14 @@ const isolatedFunction = require('isolated-function')({
 })
 ```
 
+Also accepted per call, in place of the instance's directory:
+
+```js
+const fn = isolatedFunction(code, { tmpdir: '/tmp/my-isolated-deps/tenant-a' })
+```
+
+Installs into one directory run one at a time, and installs into different directories run at the same time. An install that never finishes, such as a tarball URL whose server never answers, holds up only the calls that install into its directory. `teardown()` removes the instance's directory, not the one a call names.
+
 #### installSsrf
 
 Type: `function`
