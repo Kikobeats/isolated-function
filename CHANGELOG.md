@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### 0.3.3 (2026-12-27)
+
+
+### Features
+
+* add the installSsrf option for dependency installs ([#111](https://github.com/Kikobeats/isolated-function/issues/111)) ([c1bdfa0](https://github.com/Kikobeats/isolated-function/commit/c1bdfa0c5b7216ee6680dd31d1737568af40472d))
+
 ### 0.3.2 (2026-12-27)
 
 
