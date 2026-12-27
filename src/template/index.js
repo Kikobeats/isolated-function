@@ -29,15 +29,26 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
   const reportedPhases = () => Object.keys(phases).length ? phases : undefined
   const serializeError = ${SERIALIZE_ERROR}
   const exit = process.exit.bind(process)
-  const disconnect = process.disconnect?.bind(process)
-  const writeStderr = process.stderr.write.bind(process.stderr)
+  const { writeSync } = process.getBuiltinModule('fs')
+  /* A crash must end the process before any queued callback runs, so its
+     report cannot wait for a stream. A full pipe answers EAGAIN until the host reads. */
+  const writeAll = (fd, text) => {
+    let pending = Buffer.from(text)
+    while (pending.length > 0) {
+      try {
+        pending = pending.subarray(writeSync(fd, pending))
+      } catch (error) {
+        if (error.code !== 'EAGAIN') throw error
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1)
+      }
+    }
+  }
   let responded = false
-  const respond = (isFulfilled, value, run, logs, done) => {
+  const respond = (isFulfilled, value, run, logs, write = send) => {
     const {user, system} = process.cpuUsage()
     const response = JSON.stringify({isFulfilled, logging: logs, value, profiling: {cpu: (user + system) / 1000, memory: memory(), run, accounted, phases: reportedPhases()}})
-    if (responded) return
     responded = true
-    send(response, done)
+    write(response)
   }
 
   /* https://github.com/Kikobeats/null-prototype-object */
@@ -48,12 +59,10 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
     }
   }
 
-  const closeChannel = () => { if (process.connected) disconnect() }
-
-  const respondError = (error, run, done) => {
+  const respondError = (error, run, write) => {
     const attempt = (failure, logs, otherwise) => {
       try {
-        respond(false, serializeError(failure), run, logs, done)
+        respond(false, serializeError(failure), run, logs, write)
       } catch (cause) {
         otherwise(cause)
       }
@@ -74,15 +83,12 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
   }
 
   let t0
-  let crashed = false
   const reportCrash = error => {
-    if (crashed) return
-    crashed = true
-    if (!responded) {
-      closeChannel()
-      return respondError(error, performance.now() - t0, () => exit(0))
-    }
-    writeStderr(traceOf(error) + '\\n', () => exit(1))
+    const exitCode = responded ? 1 : 0
+    if (responded) writeAll(2, traceOf(error) + '\\n')
+    else respondError(error, performance.now() - t0, response => writeAll(1, response))
+    /* An exit listener that throws stops the first call; the second skips the listeners. */
+    try { exit(exitCode) } finally { exit(exitCode) }
   }
   process.on('uncaughtException', reportCrash)
   const isSnippetCrashListener = (event, listener) => event === 'uncaughtException' && listener !== reportCrash
@@ -108,7 +114,7 @@ ${hostMethods ? hostChannel.source(hostMethods) : ''}
       failure = error
     }
     ${hostMethods ? `${hostChannel.CLOSE_HOST}()` : ''}
-    closeChannel()
+    if (process.connected) process.disconnect()
     const run = performance.now() - t0
     isFulfilled ? respond(true, value, run, logging) : respondError(failure, run)
   })

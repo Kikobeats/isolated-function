@@ -1,5 +1,9 @@
 /* eslint-disable */
 
+const { mkdtemp, realpath, rm } = require('node:fs/promises')
+const { existsSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const path = require('node:path')
 const test = require('ava')
 
 const isolatedFunction = require('..')()
@@ -818,6 +822,26 @@ test('a crash raised while the answer is serialized is the only response', async
   })
 })
 
+test('an answer after a reported crash is not serialized', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(resolve => {
+        console.log('x'.repeat(5e6))
+        setTimeout(() => {
+          resolve({
+            toJSON () {
+              for (;;);
+            }
+          })
+          throw new Error('boom later')
+        }, 10)
+      }),
+    { throwError: false, timeout: 5000 }
+  )
+
+  t.is((await fn()).value.message, 'boom later')
+})
+
 test('the stack of a crash after the result is read once', async t => {
   const fn = isolatedFunction(() => {
     setTimeout(() => {
@@ -902,6 +926,48 @@ test('a crash after the result that cannot be printed still rejects', async t =>
 
   t.is(error.exitCode, 1)
   t.is(error.stderr, 'The error cannot be printed')
+})
+
+test('no queued callback runs after a crash', async t => {
+  const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'crash-'))
+  const file = path.join(dir, 'late')
+  const crash = (file, answers) => {
+    console.log('x'.repeat(5e6))
+    setTimeout(() => {
+      throw new Error('boom later')
+    }, 10)
+    setTimeout(() => require('fs').writeFileSync(file, 'late'), 10)
+    return answers ? 'answer' : new Promise(() => {})
+  }
+
+  const fn = isolatedFunction(crash, {
+    allow: { permissions: [`fs-write=${dir}`] },
+    throwError: false,
+    timeout: 10000
+  })
+
+  t.is((await fn(file, false)).value.message, 'boom later')
+  t.false(existsSync(file))
+  await t.throwsAsync(fn(file, true), { name: 'ChildProcessError' })
+  t.false(existsSync(file))
+  await rm(dir, { recursive: true })
+})
+
+test('a crash in an exit listener does not replace the reported one', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        process.on('exit', () => {
+          throw new Error('from exit')
+        })
+        setTimeout(() => {
+          throw new Error('boom later')
+        }, 10)
+      }),
+    { throwError: false, timeout: 10000 }
+  )
+
+  t.is((await fn()).value.message, 'boom later')
 })
 
 test('a reported crash ends a process that still has work', async t => {
