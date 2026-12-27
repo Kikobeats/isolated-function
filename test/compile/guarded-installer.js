@@ -143,6 +143,15 @@ for (const [mode, options] of MODES) {
   })
 }
 
+test('a call that names no tmpdir installs into the one of its instance', async t => {
+  const server = await serve(t, send(tarball(t, { name: 'local-pkg' })))
+  const tmpdir = temporaryDir(t)
+  const code = requireOf(`local-pkg@${server.url}/pkg.tgz`)
+  const { value } = await instance(t, { tmpdir })(code, { tmpdir: undefined })()
+  t.is(value, 'local-pkg')
+  t.true(existsSync(join(tmpdir, 'node_modules', 'local-pkg')))
+})
+
 test('the tmpdir of a call is a non-empty string', t => {
   const isolatedFunction = instance(t)
   for (const tmpdir of ['', 42, null]) {
