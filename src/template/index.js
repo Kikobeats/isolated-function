@@ -49,7 +49,12 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
 
   const respondError = (error, run, done) => {
     try {
-      respond(false, serializeError(error), run, logging, done)
+      const value = serializeError(error)
+      try {
+        respond(false, value, run, logging, done)
+      } catch {
+        respond(false, value, run, {}, done)
+      }
     } catch (unserializable) {
       respond(false, serializeError(unserializable), 0, {}, done)
     }
@@ -65,8 +70,12 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
     writeStderr(trace + '\\n', () => exit(1))
   }
   process.on('uncaughtException', reportCrash)
-  process.on('newListener', event => {
-    if (event === 'uncaughtException') process.off('uncaughtException', reportCrash)
+  const isSnippetCrashListener = (event, listener) => event === 'uncaughtException' && listener !== reportCrash
+  process.on('newListener', (event, listener) => {
+    if (isSnippetCrashListener(event, listener)) process.off(event, reportCrash)
+  })
+  process.on('removeListener', (event, listener) => {
+    if (isSnippetCrashListener(event, listener) && process.listenerCount(event) === 0) process.on(event, reportCrash)
   })
 
   return Promise.resolve().then(async () => {

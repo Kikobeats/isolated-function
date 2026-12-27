@@ -530,13 +530,6 @@ const UNSERIALIZABLE = {
   'a property of a thrown error': () => {
     throw Object.assign(new Error('boom'), { count: 1n })
   },
-  'a value logged before a crash': () =>
-    new Promise(() => {
-      console.log(1n)
-      setTimeout(() => {
-        throw new Error('boom later')
-      }, 10)
-    }),
   'a property of a crash error': () =>
     new Promise(() => {
       setTimeout(() => {
@@ -556,6 +549,116 @@ for (const [name, snippet] of Object.entries(UNSERIALIZABLE)) {
     t.regex(value.message, /BigInt/)
   })
 }
+
+test('an error is reported without the logs JSON cannot carry', async t => {
+  const awaited = () => {
+    console.log(1n)
+    throw new Error('boom')
+  }
+  const unawaited = () =>
+    new Promise(() => {
+      console.log(1n)
+      setTimeout(() => {
+        throw new Error('boom')
+      }, 10)
+    })
+
+  for (const snippet of [awaited, unawaited]) {
+    const fn = isolatedFunction(snippet, { throwError: false, timeout: 10000 })
+    const result = await fn()
+    t.deepEqual(failure(result), {
+      isFulfilled: false,
+      value: { name: 'Error', message: 'boom' }
+    })
+    t.deepEqual(result.logging, {})
+    t.true(result.profiling.phases.run > 0)
+  }
+})
+
+test('a crash after the snippet removes its listener is reported', async t => {
+  const removed = () =>
+    new Promise(() => {
+      const ignore = () => {}
+      process.on('uncaughtException', ignore)
+      process.off('uncaughtException', ignore)
+      setTimeout(() => {
+        throw new Error('boom later')
+      }, 10)
+    })
+  const consumed = () =>
+    new Promise(() => {
+      process.once('uncaughtException', () => {})
+      for (const name of ['ignored', 'boom later']) {
+        setTimeout(() => {
+          throw new Error(name)
+        }, 10)
+      }
+    })
+
+  for (const snippet of [removed, consumed]) {
+    const fn = isolatedFunction(snippet, { throwError: false, timeout: 10000 })
+    t.deepEqual(failure(await fn()), {
+      isFulfilled: false,
+      value: { name: 'Error', message: 'boom later' }
+    })
+  }
+})
+
+test('removing one of two snippet listeners leaves the other in charge', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(resolve => {
+        const ignore = () => {}
+        process.on('uncaughtException', error => setTimeout(() => resolve(error.message), 20))
+        process.on('uncaughtException', ignore)
+        process.off('uncaughtException', ignore)
+        setTimeout(() => {
+          throw new Error('seen')
+        }, 10)
+      }),
+    { timeout: 10000 }
+  )
+
+  t.is((await fn()).value, 'seen')
+})
+
+test('removing every listener leaves the crash to Node', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        process.removeAllListeners('uncaughtException')
+        setTimeout(() => {
+          throw new Error('boom later')
+        }, 10)
+      }),
+    { timeout: 10000 }
+  )
+
+  const error = await t.throwsAsync(fn())
+
+  t.is(error.name, 'ChildProcessError')
+  t.true(error.stderr.includes('Error: boom later'), error.stderr)
+})
+
+test('a snippet listener that throws does not leak the arguments', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        process.on('uncaughtException', () => {
+          throw new Error('from the listener')
+        })
+        setTimeout(() => {
+          throw new Error('boom later')
+        }, 10)
+      }),
+    { timeout: 10000 }
+  )
+
+  const error = await t.throwsAsync(fn('secret-argument'))
+
+  t.true(error.message.includes('from the listener'), error.message)
+  t.false(error.message.includes('secret-argument'), error.message)
+})
 
 test('an error with a throwing getter is reported awaited or not', async t => {
   const awaited = () => {
