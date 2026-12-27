@@ -391,6 +391,7 @@ const fn = isolatedFunction(code, { tmpdir: '/tmp/my-isolated-deps-tenant-a' })
 ```
 
 Installs into one directory run one at a time, and installs into different directories run at the same time. An install that never finishes, such as a tarball URL whose server never answers, holds up only the calls that install into its directory.
+
 Keep a call's directory outside the instance's, and remove it yourself. `teardown()` removes the instance's directory and everything in it, and a directory inside another one also finds the packages installed in the outer one, before those in `nodePaths`.
 
 #### installSsrf
