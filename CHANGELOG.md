@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### 0.3.2 (2026-12-27)
+
+
+### Bug Fixes
+
+* treat every Node builtin as Node's own module ([#110](https://github.com/Kikobeats/isolated-function/issues/110)) ([26d7a4f](https://github.com/Kikobeats/isolated-function/commit/26d7a4f4186040d709ecf4401e6d3619f1f25e8a))
+
 ### 0.3.1 (2026-12-27)
 
 
