@@ -437,7 +437,7 @@ test('bundleAliases ignores copies outside the install directory', t => {
 
 const testCaseInsensitive = existsSync(__filename.toUpperCase()) ? test : test.skip
 
-testCaseInsensitive('bundleAliases keeps a copy linked with another path casing', t => {
+testCaseInsensitive('bundleAliases keeps a copy reached through another path casing', t => {
   const cwd = storeWithTwoMs(t, join(freshDir(t), 'deps'))
   const debug = storePackage(cwd, 'debug@4.3.4-z', 'debug', {
     name: 'debug',
@@ -447,8 +447,11 @@ testCaseInsensitive('bundleAliases keeps a copy linked with another path casing'
   const debugMs = storePackage(cwd, 'ms@2.1.2-z', 'ms', { name: 'ms', version: '2.1.2' })
   link(debugMs, join(dirname(debug), 'ms'))
   linkTop(cwd, 'debug', debug.replace(`${sep}deps${sep}`, `${sep}DEPS${sep}`))
+  const otherCasing = join(dirname(cwd), 'DEPS')
 
-  t.deepEqual(aliasesFor(cwd, ['debug@4.3.4', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': debugMs })
+  for (const dir of [cwd, otherCasing]) {
+    t.deepEqual(aliasesFor(dir, ['debug@4.3.4', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': debugMs })
+  }
 })
 
 test('bundleAliases skips a dependency that is missing or has a broken manifest', t => {
