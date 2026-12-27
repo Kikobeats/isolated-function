@@ -214,19 +214,34 @@ test('installSsrf › a thread started inside the install thread is checked too'
   t.is((await allows({ url: '', inNestedThread: true })).value, 'idle')
 })
 
-test('installSsrf › a socket destroyed while the host decides is not dialed', async t => {
-  let connections = 0
+const listen = async t => {
+  const connections = []
   const server = createTcpServer(socket => {
-    connections++
-    socket.end()
+    let received = ''
+    socket.setEncoding('utf8')
+    socket.on('data', chunk => (received += chunk))
+    connections.push(once(socket, 'end').then(() => received))
   })
   server.listen(0, LOOPBACK)
   await once(server, 'listening')
   t.teardown(() => server.close())
+  return { port: server.address().port, connections }
+}
+
+test('installSsrf › holds a write made while the host decides', async t => {
+  const server = await listen(t)
   const ask = startThread(t, () => true)
-  const { value } = await ask({ abandon: [server.address().port, LOOPBACK] })
+  t.is((await ask({ connect: [server.port, LOOPBACK] })).value, 'connected')
+  while (server.connections.length === 0) await setTimeout(10)
+  t.deepEqual(await Promise.all(server.connections), ['ping'])
+})
+
+test('installSsrf › a socket destroyed while the host decides is not dialed', async t => {
+  const server = await listen(t)
+  const ask = startThread(t, () => true)
+  t.is((await ask({ abandon: [server.port, LOOPBACK] })).value, 'connected')
   await setTimeout(200)
-  t.deepEqual({ value, connections }, { value: 'connected', connections: 1 })
+  t.is(server.connections.length, 1)
 })
 
 test('installSsrf › reports a lookup that fails', async t => {

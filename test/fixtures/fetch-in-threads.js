@@ -17,9 +17,10 @@ const dial = (args, socket = new net.Socket()) =>
   new Promise(resolve => {
     socket.on('error', error => resolve(error.code))
     socket.connect(...args, () => {
-      socket.destroy()
+      socket.end()
       resolve('connected')
     })
+    socket.write('ping')
   })
 
 const abandonThenDial = args => {
