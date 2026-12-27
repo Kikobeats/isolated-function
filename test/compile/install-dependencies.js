@@ -272,7 +272,7 @@ test('bundles one copy of a version another package already depends on', async t
 const writePackage = (dir, pkg) => {
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg))
-  return realpathSync(dir)
+  return realpathSync.native(dir)
 }
 
 const storePackage = (cwd, entry, folder, pkg) =>
@@ -280,7 +280,7 @@ const storePackage = (cwd, entry, folder, pkg) =>
 
 const link = (target, path) => {
   mkdirSync(dirname(path), { recursive: true })
-  symlinkSync(relative(realpathSync(dirname(path)), target), path)
+  symlinkSync(relative(realpathSync.native(dirname(path)), target), path)
 }
 
 const linkTop = (cwd, folder, dir) => link(dir, join(cwd, 'node_modules', folder))
@@ -373,8 +373,8 @@ test('bundleAliases follows peer dependencies', async t => {
   const cwd = freshDir(t)
   const dependencies = ['use-sync-external-store@1.2.0', 'react@18.3.1', 'react@17.0.2']
   await installDependencies({ dependencies, cwd })
-  const store = realpathSync(join(cwd, 'node_modules', 'use-sync-external-store'))
-  const peer = realpathSync(join(dirname(store), 'react'))
+  const store = realpathSync.native(join(cwd, 'node_modules', 'use-sync-external-store'))
+  const peer = realpathSync.native(join(dirname(store), 'react'))
 
   t.deepEqual(aliasesFor(cwd, dependencies), { '5-react-18.3.1': peer })
 })
@@ -405,7 +405,7 @@ test('bundleAliases ignores dependency names that are paths', t => {
   linkTop(cwd, 'host', host)
 
   const pathFromHost = dir => relative(join(host, 'node_modules'), dir)
-  const otherMs = realpathSync(
+  const otherMs = realpathSync.native(
     join(cwd, 'node_modules', '.upm', 'other@1.0.0-a', 'node_modules', 'ms')
   )
 
