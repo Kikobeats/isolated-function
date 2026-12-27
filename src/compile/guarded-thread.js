@@ -13,11 +13,17 @@ const path = require('node:path')
 const CHANNEL = 'isolated-function:install-guard'
 const GUARD = path.join(__dirname, 'install-guard.js')
 
-const CONNECTION_FLAG =
-  /^--((no-)?(use-env-proxy|use-system-ca|(enable-)?network-family-autoselection|insecure-http-parser)|tls-(min|max)-v1\.\d|(dns-result-order|network-family-autoselection-attempt-timeout|max-http-header-size)(=.*)?)$/
+const FLAGS_WITH_VALUE =
+  '(dns-result-order|network-family-autoselection-attempt-timeout|max-http-header-size)'
 
-const FLAG_AWAITING_VALUE =
-  /^--(dns-result-order|network-family-autoselection-attempt-timeout|max-http-header-size)$/
+const SWITCHES =
+  '(no-)?(use-env-proxy|use-system-ca|(enable-)?network-family-autoselection|insecure-http-parser)'
+
+const CONNECTION_FLAG = new RegExp(
+  `^--(${SWITCHES}|tls-(min|max)-v1\\.\\d|${FLAGS_WITH_VALUE}(=.*)?)$`
+)
+
+const FLAG_AWAITING_VALUE = new RegExp(`^--${FLAGS_WITH_VALUE}$`)
 
 const connectionFlags = argv => {
   const names = argv.map(arg => arg.replaceAll('_', '-'))
