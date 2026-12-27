@@ -153,6 +153,13 @@ test('the tmpdir of a call is a non-empty string', t => {
   }
 })
 
+test('the tmpdir of an instance is not checked for code that installs nothing', async t => {
+  for (const tmpdir of ['', null]) {
+    const { value } = await createIsolatedFunction({ tmpdir })(() => 1)()
+    t.is(value, 1)
+  }
+})
+
 test('installSsrf › refuses a tarball on a literal address', async t => {
   const server = await serve(t, send(tarball(t, { name: 'local-pkg' })))
   const isolatedFunction = instance(t, { installSsrf: isPublic })

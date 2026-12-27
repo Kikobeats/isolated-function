@@ -376,7 +376,7 @@ A function that adds its own `uncaughtException` listener handles those errors i
 
 ## isolatedFunction([options])
 
-Creates an isolated-function instance. All functions created from the same instance share the same dependencies directory.
+Creates an isolated-function instance. Functions created from the same instance share its dependencies directory, unless a call names its own [tmpdir](#tmpdir).
 
 ### options
 
@@ -396,10 +396,10 @@ const isolatedFunction = require('isolated-function')({
 Also accepted per call, in place of the instance's directory:
 
 ```js
-const fn = isolatedFunction(code, { tmpdir: '/tmp/my-isolated-deps/tenant-a' })
+const fn = isolatedFunction(code, { tmpdir: '/tmp/my-isolated-deps-tenant-a' })
 ```
 
-Installs into one directory run one at a time, and installs into different directories run at the same time. An install that never finishes, such as a tarball URL whose server never answers, holds up only the calls that install into its directory. `teardown()` removes the instance's directory, not the one a call names.
+Installs into one directory run one at a time, and installs into different directories run at the same time. An install that never finishes, such as a tarball URL whose server never answers, holds up only the calls that install into its directory. `teardown()` removes the instance's directory and everything in it. Keep a call's directory outside it, and remove that one yourself.
 
 #### installSsrf
 
@@ -708,7 +708,7 @@ The isolated function to execute. You can pass arguments over it.
 
 Type: `function`
 
-Removes the shared dependencies directory. Call this once when shutting down the server to clean up resources.
+Removes the instance's dependencies directory. Call this once when shutting down the server to clean up resources.
 
 ```js
 await isolatedFunction.teardown()

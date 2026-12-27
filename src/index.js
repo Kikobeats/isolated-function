@@ -193,7 +193,7 @@ module.exports = ({ tmpdir, nodePaths, esbuild, installSsrf } = {}) => {
       ssrf,
       hosts,
       execPath = 'node',
-      tmpdir: callTmpdir = tmpdir
+      tmpdir: callTmpdir
     } = {}
   ) => {
     if (!['function', 'string'].includes(typeof snippet)) throw new TypeError('Expected a function')
@@ -234,7 +234,7 @@ module.exports = ({ tmpdir, nodePaths, esbuild, installSsrf } = {}) => {
     const hasHost = hostMethods !== undefined || checksDials
     if (hostMethods?.length === 0) throw new TypeError('Expected `host` to expose a method')
     const compileOpts = {
-      tmpdir: callTmpdir,
+      tmpdir: callTmpdir ?? tmpdir,
       allow,
       nodePaths,
       esbuild: callEsbuild ?? esbuild,
