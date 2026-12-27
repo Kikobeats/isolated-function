@@ -855,6 +855,21 @@ test('a reported crash starts no further host call', async t => {
   t.is(calls, 0)
 })
 
+test('a reported crash ends a process that still has work', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        setInterval(() => {}, 1000)
+        setTimeout(() => {
+          throw new Error('boom later')
+        }, 10)
+      }),
+    { throwError: false, timeout: 10000 }
+  )
+
+  t.is((await fn()).value.message, 'boom later')
+})
+
 test('a crash inside the template does not carry the arguments', async t => {
   const fn = isolatedFunction(
     () =>
