@@ -284,8 +284,7 @@ const link = (target, path) => {
 
 const linkTop = (cwd, folder, dir) => link(dir, join(cwd, 'node_modules', folder))
 
-const storeWithTwoMs = t => {
-  const cwd = freshDir(t)
+const storeWithTwoMs = (t, cwd = freshDir(t)) => {
   for (const version of ['2.1.2', '2.0.0']) {
     const folder = `2-ms-${version}`
     linkTop(
@@ -404,10 +403,35 @@ test('bundleAliases ignores dependency names that are paths', t => {
   writePackage(join(host, 'node_modules', 'inner', 'fixture'), { name: 'ms', version: '2.1.2' })
   linkTop(cwd, 'host', host)
 
-  for (const name of [relative(join(host, 'node_modules'), outside), 'inner/fixture']) {
+  const pathFromHost = dir => relative(join(host, 'node_modules'), dir)
+  const otherMs = realpathSync(
+    join(cwd, 'node_modules', '.upm', 'other@1.0.0-a', 'node_modules', 'ms')
+  )
+
+  for (const name of [pathFromHost(outside), pathFromHost(otherMs), 'inner/fixture']) {
     writePackage(host, { name: 'host', version: '1.0.0', dependencies: { [name]: '1.0.0' } })
     t.deepEqual(aliasesFor(cwd, ['host@1.0.0', 'ms@2.1.2', 'ms@2.0.0']), {}, name)
   }
+})
+
+test('bundleAliases ignores copies outside the install directory', t => {
+  const project = freshDir(t)
+  const cwd = storeWithTwoMs(t, join(project, 'deps'))
+  const outside = writePackage(join(project, 'node_modules', 'ms'), {
+    name: 'ms',
+    version: '2.1.2'
+  })
+  const host = storePackage(cwd, 'host@1.0.0-z', 'host', {
+    name: 'host',
+    version: '1.0.0',
+    dependencies: { ms: '2.1.2' }
+  })
+  linkTop(cwd, 'host', host)
+  const aliases = () => aliasesFor(cwd, ['host@1.0.0', 'ms@2.1.2', 'ms@2.0.0'])
+
+  t.deepEqual(aliases(), {}, 'ancestor node_modules')
+  link(outside, join(dirname(host), 'ms'))
+  t.deepEqual(aliases(), {}, 'link leading outside')
 })
 
 test('bundleAliases skips a dependency that is missing or has a broken manifest', t => {

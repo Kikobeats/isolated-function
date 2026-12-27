@@ -87,13 +87,14 @@ const packageLink = (from, name) => {
 }
 
 const dependencyClosure = (cwd, mods) => {
+  const root = `${realpathSync(path.join(cwd, 'node_modules'))}${path.sep}`
   const pending = mods.map(mod => packageLink(cwd, mod))
   const visited = new Set()
   const packages = []
   while (pending.length) {
     try {
       const dir = realpathSync(pending.pop())
-      if (visited.has(dir)) continue
+      if (visited.has(dir) || !dir.startsWith(root)) continue
       visited.add(dir)
       const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'))
       packages.push({ dir, name: pkg.name, version: pkg.version })
