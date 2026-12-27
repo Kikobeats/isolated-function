@@ -622,6 +622,29 @@ test('removing one of two snippet listeners leaves the other in charge', async t
   t.is((await fn()).value, 'seen')
 })
 
+test('removing a listener of another event attaches nothing to it', async t => {
+  const custom = isolatedFunction(() => {
+    process.once('custom', () => {})
+    process.emit('custom', 'first')
+    process.emit('custom', 'second')
+    return 'survived'
+  })
+  const rejection = isolatedFunction(
+    () =>
+      new Promise(resolve => {
+        const ignore = () => {}
+        process.on('unhandledRejection', ignore)
+        process.off('unhandledRejection', ignore)
+        process.on('uncaughtException', (error, origin) => resolve([error.message, origin]))
+        Promise.reject(new Error('seen'))
+      }),
+    { timeout: 10000 }
+  )
+
+  t.is((await custom()).value, 'survived')
+  t.deepEqual((await rejection()).value, ['seen', 'unhandledRejection'])
+})
+
 test('removing every listener leaves the crash to Node', async t => {
   const fn = isolatedFunction(
     () =>
