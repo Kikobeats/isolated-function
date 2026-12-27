@@ -33,12 +33,14 @@ const releaseLocks = dir => {
    is paid once, and its warm registry connections are reused. */
 module.exports = ssrf => {
   assertSsrf(ssrf)
+  const workers = new Set()
   let current
   let closed = false
 
   const start = () => {
     const worker = guardedThread(WORKER, ssrf)
     const thread = { worker, pending: new Map() }
+    workers.add(worker)
 
     const take = id => {
       const install = thread.pending.get(id)
@@ -66,7 +68,10 @@ module.exports = ssrf => {
       failure = error
       if (current === thread) current = undefined
     })
-    worker.on('exit', () => abandon(failure ?? stoppedError()))
+    worker.on('exit', () => {
+      workers.delete(worker)
+      abandon(failure ?? stoppedError())
+    })
     return thread
   }
 
@@ -85,7 +90,7 @@ module.exports = ssrf => {
 
   const close = async () => {
     closed = true
-    await current?.worker.terminate()
+    await Promise.all([...workers].map(worker => worker.terminate()))
   }
 
   return { add, close }

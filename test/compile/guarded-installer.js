@@ -426,6 +426,22 @@ test.serial('installSsrf › a thread that fails is replaced at once, and reused
   t.is(threads.length, 2)
 })
 
+test.serial('installSsrf › teardown waits for a thread that failed and has not exited', async t => {
+  const threads = trackThreads(t)
+  const installer = createGuardedInstaller(() => true)
+  const silent = await serve(t, () => {})
+  const interrupted = installer.add([`local-pkg@${silent.url}/pkg.tgz`], {
+    dir: projectDir(t),
+    minReleaseAge: 0
+  })
+  await firstRequest(silent)
+  const rejected = t.throwsAsync(interrupted, { message: 'thread failure' })
+  threads[0].emit('error', new Error('thread failure'))
+  await installer.close()
+  t.is(threads[0].threadId, -1)
+  await rejected
+})
+
 test.serial('installSsrf › teardown stops running, queued and unstarted installs', async t => {
   const threads = trackThreads(t)
   const silent = await serve(t, () => {})
