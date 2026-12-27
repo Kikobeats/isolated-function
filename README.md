@@ -364,7 +364,7 @@ if (!isFulfilled) {
 }
 ```
 
-A throw the function does not await, such as one in a timer or a rejected promise nobody handles, is reported the same way when it happens before the function answers. The process then exits. When what the function logged cannot be converted to JSON, the error is reported without `logging`.
+A throw the function does not await, such as one in a timer or a rejected promise nobody handles, is reported the same way when it happens before the function answers. The process then exits. When what the function logged cannot be converted to JSON, the error is reported with an empty `logging`.
 
 A throw after the function answers, or an exit with a nonzero code, rejects with a `ChildProcessError` instead, and the answer is discarded. What the process wrote to stderr is its `stderr` property and ends its message. For a throw, that is the error's stack.
 
