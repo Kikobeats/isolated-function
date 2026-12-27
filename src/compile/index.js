@@ -1,6 +1,6 @@
 'use strict'
 
-const { mkdirSync, readFileSync } = require('fs')
+const { mkdirSync, readFileSync, realpathSync } = require('fs')
 const path = require('path')
 
 const transformDependencies = require('./transform-dependencies')
@@ -15,10 +15,11 @@ const DEFAULT_TMPDIR = path.join(require('os').tmpdir(), 'isolated-fn-deps')
 const installQueues = new Map()
 
 const enqueueInstall = (tmpdir, options) => {
-  const pending = installQueues.get(tmpdir) || Promise.resolve()
+  const dir = realpathSync.native(tmpdir)
+  const pending = installQueues.get(dir) || Promise.resolve()
   const next = pending.then(() => installDependencies({ ...options, cwd: tmpdir }))
   installQueues.set(
-    tmpdir,
+    dir,
     next.catch(() => {})
   )
   return options.installer ? options.installer.whileOpen(next) : next

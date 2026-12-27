@@ -482,6 +482,29 @@ test.serial('installSsrf › teardown rejects an install queued behind another i
   await first
 })
 
+test.serial('installSsrf › two spellings of one tmpdir share a queue', async t => {
+  const threads = trackThreads(t)
+  const silent = await serve(t, () => {})
+  const tmpdir = temporaryDir(t)
+  const first = instance(t, { tmpdir, installSsrf: () => true })
+  const alias = join(temporaryDir(t), 'alias')
+  symlinkSync(tmpdir, alias)
+  const second = instance(t, { tmpdir: alias, installSsrf: () => true })
+  const stopped = { message: 'The install thread stopped' }
+  const install = isolatedFunction =>
+    t.throwsAsync(run(isolatedFunction, `local-pkg@${silent.url}/pkg.tgz`), stopped)
+
+  const running = install(first)
+  await firstRequest(silent)
+  const queued = install(second)
+  await setTimeout(200)
+  t.is(threads.length, 1)
+  await second.teardown()
+  await queued
+  await first.teardown()
+  await running
+})
+
 test.serial('installSsrf › teardown stops running, queued and unstarted installs', async t => {
   const threads = trackThreads(t)
   const silent = await serve(t, () => {})
