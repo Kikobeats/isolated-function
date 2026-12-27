@@ -31,10 +31,10 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
   const exit = process.exit.bind(process)
   const writeStderr = process.stderr.write.bind(process.stderr)
   let responded = false
-  const respond = (isFulfilled, value, run, logs = {}, done) => {
-    if (responded) return
+  const respond = (isFulfilled, value, run, logs, done) => {
     const {user, system} = process.cpuUsage()
     const response = JSON.stringify({isFulfilled, logging: logs, value, profiling: {cpu: (user + system) / 1000, memory: memory(), run, accounted, phases: reportedPhases()}})
+    if (responded) return
     responded = true
     send(response, done)
   }
@@ -47,17 +47,20 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
     }
   }
 
+  const closeChannel = () => { if (process.connected) process.disconnect() }
+
   const respondError = (error, run, done) => {
-    try {
-      const value = serializeError(error)
+    const attempt = (failure, logs, otherwise) => {
       try {
-        respond(false, value, run, logging, done)
-      } catch {
-        respond(false, value, run, {}, done)
+        respond(false, serializeError(failure), run, logs, done)
+      } catch (cause) {
+        otherwise(cause)
       }
-    } catch (unserializable) {
-      respond(false, serializeError(unserializable), 0, {}, done)
     }
+    attempt(error, logging, () =>
+      attempt(error, {}, cause =>
+        attempt(cause, {}, () =>
+          attempt(new TypeError('The error cannot be converted to JSON'), {}))))
   }
 
   let t0
@@ -65,8 +68,12 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
   const reportCrash = error => {
     if (crashed) return
     crashed = true
-    if (!responded) return respondError(error, performance.now() - t0, () => exit(0))
-    const trace = typeof error?.stack === 'string' ? error.stack : process.getBuiltinModule('util').inspect(error)
+    if (!responded) {
+      closeChannel()
+      return respondError(error, performance.now() - t0, () => exit(0))
+    }
+    const stack = error?.stack
+    const trace = typeof stack === 'string' ? stack : process.getBuiltinModule('util').inspect(error)
     writeStderr(trace + '\\n', () => exit(1))
   }
   process.on('uncaughtException', reportCrash)
@@ -93,9 +100,9 @@ ${hostMethods ? hostChannel.source(hostMethods) : ''}
       failure = error
     }
     ${hostMethods ? `${hostChannel.CLOSE_HOST}()` : ''}
-    if (process.connected) process.disconnect()
+    closeChannel()
     const run = performance.now() - t0
     isFulfilled ? respond(true, value, run, logging) : respondError(failure, run)
   })
-  .catch(e => respond(false, serializeError(e), 0))
+  .catch(error => respondError(error, 0))
 })(process.stdout.write.bind(process.stdout))`

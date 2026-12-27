@@ -771,23 +771,104 @@ test('an answer after a reported crash is ignored while the crash is flushed', a
   })
 })
 
-test('a crash that cannot be reported does not carry the arguments', async t => {
+test('an error whose getter throws another JSON cannot carry is a failed result', async t => {
+  const awaited = () => {
+    throw Object.defineProperty(new Error('boom'), 'bad', {
+      enumerable: true,
+      get () {
+        throw Object.assign(new Error('from the getter'), { count: 1n })
+      }
+    })
+  }
+  const unawaited = () =>
+    new Promise(() => {
+      setTimeout(() => {
+        throw Object.defineProperty(new Error('boom'), 'bad', {
+          enumerable: true,
+          get () {
+            throw Object.assign(new Error('from the getter'), { count: 1n })
+          }
+        })
+      }, 10)
+    })
+
+  for (const snippet of [awaited, unawaited]) {
+    const fn = isolatedFunction(snippet, { throwError: false, timeout: 10000 })
+    t.deepEqual(failure(await fn()), {
+      isFulfilled: false,
+      value: { name: 'TypeError', message: 'The error cannot be converted to JSON' }
+    })
+  }
+})
+
+test('a crash raised while the answer is serialized is the only response', async t => {
+  const fn = isolatedFunction(
+    () => ({
+      toJSON () {
+        process.emit('uncaughtException', new Error('from toJSON'))
+        return 'late'
+      }
+    }),
+    { throwError: false, timeout: 10000 }
+  )
+
+  t.deepEqual(failure(await fn()), {
+    isFulfilled: false,
+    value: { name: 'Error', message: 'from toJSON' }
+  })
+})
+
+test('the stack of a crash after the result is read once', async t => {
   const fn = isolatedFunction(() => {
     setTimeout(() => {
-      throw Object.defineProperty(new Error('boom later'), 'bad', {
-        enumerable: true,
+      let reads = 0
+      throw Object.defineProperty(new Error('boom later'), 'stack', {
         get () {
-          throw Object.assign(new Error('from the getter'), { count: 1n })
+          if (++reads > 1) throw new Error('read twice')
+          return 'the stack'
         }
       })
     }, 10)
-    return new Promise(() => {})
   })
+
+  const error = await t.throwsAsync(fn())
+
+  t.is(error.exitCode, 1)
+  t.is(error.stderr, 'the stack')
+})
+
+test('a reported crash starts no further host call', async t => {
+  let calls = 0
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        console.log('x'.repeat(5e6))
+        setTimeout(() => {
+          throw new Error('boom later')
+        }, 10)
+        setTimeout(() => globalThis.__isolated_host('late', []), 10)
+      }),
+    { throwError: false, host: { late: () => ++calls }, timeout: 10000 }
+  )
+
+  t.is((await fn()).value.message, 'boom later')
+  t.is(calls, 0)
+})
+
+test('a crash inside the template does not carry the arguments', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        process.removeAllListeners('uncaughtException')
+        globalThis.__isolated_time('span')
+      }),
+    { timeout: 10000 }
+  )
 
   const error = await t.throwsAsync(fn('secret-argument'))
 
   t.is(error.name, 'ChildProcessError')
-  t.true(error.message.includes('BigInt'), error.message)
+  t.true(error.message.includes('is not a function'), error.message)
   t.false(error.message.includes('secret-argument'), error.message)
 })
 
