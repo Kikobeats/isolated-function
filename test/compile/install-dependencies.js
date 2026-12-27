@@ -1,6 +1,7 @@
 'use strict'
 
 const {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,7 +12,7 @@ const {
 } = require('fs')
 const { execSync } = require('child_process')
 const { tmpdir } = require('os')
-const { dirname, join, relative } = require('path')
+const { dirname, join, relative, sep } = require('path')
 const test = require('ava')
 
 const {
@@ -432,6 +433,22 @@ test('bundleAliases ignores copies outside the install directory', t => {
   t.deepEqual(aliases(), {}, 'ancestor node_modules')
   link(outside, join(dirname(host), 'ms'))
   t.deepEqual(aliases(), {}, 'link leading outside')
+})
+
+const testCaseInsensitive = existsSync(__filename.toUpperCase()) ? test : test.skip
+
+testCaseInsensitive('bundleAliases keeps a copy linked with another path casing', t => {
+  const cwd = storeWithTwoMs(t, join(freshDir(t), 'deps'))
+  const debug = storePackage(cwd, 'debug@4.3.4-z', 'debug', {
+    name: 'debug',
+    version: '4.3.4',
+    dependencies: { ms: '2.1.2' }
+  })
+  const debugMs = storePackage(cwd, 'ms@2.1.2-z', 'ms', { name: 'ms', version: '2.1.2' })
+  link(debugMs, join(dirname(debug), 'ms'))
+  linkTop(cwd, 'debug', debug.replace(`${sep}deps${sep}`, `${sep}DEPS${sep}`))
+
+  t.deepEqual(aliasesFor(cwd, ['debug@4.3.4', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': debugMs })
 })
 
 test('bundleAliases skips a dependency that is missing or has a broken manifest', t => {

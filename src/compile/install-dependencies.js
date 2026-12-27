@@ -87,13 +87,13 @@ const packageLink = (from, name) => {
 }
 
 const dependencyClosure = (cwd, mods) => {
-  const root = `${realpathSync(path.join(cwd, 'node_modules'))}${path.sep}`
+  const root = `${realpathSync.native(path.join(cwd, 'node_modules'))}${path.sep}`
   const pending = mods.map(mod => packageLink(cwd, mod))
   const visited = new Set()
   const packages = []
   while (pending.length) {
     try {
-      const dir = realpathSync(pending.pop())
+      const dir = realpathSync.native(pending.pop())
       if (visited.has(dir) || !dir.startsWith(root)) continue
       visited.add(dir)
       const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'))
@@ -121,7 +121,7 @@ const bundleAliases = (cwd, requireAs) => {
   for (const [, mod] of aliased) {
     let own
     try {
-      own = realpathSync(path.join(cwd, 'node_modules', mod))
+      own = realpathSync.native(path.join(cwd, 'node_modules', mod))
     } catch {
       continue
     }
