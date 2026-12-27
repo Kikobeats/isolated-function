@@ -376,6 +376,26 @@ const isolatedFunction = require('isolated-function')({
 })
 ```
 
+#### installSsrf
+
+Type: `function`
+
+Called on the host as `installSsrf(address, port)` with each address a dependency install is about to dial. Return `true` to allow it. Any other result, or a throw, refuses the connection before it opens. It has to be synchronous.
+
+```js
+const ip = require('ipaddr.js')
+
+const isolatedFunction = require('isolated-function')({
+  installSsrf: address => ip.process(address).range() === 'unicast'
+})
+```
+
+It covers every connection of the install: the registry, a tarball URL, the URLs a nested dependency names, and redirects. A name is refused when any address it resolves to is refused, and the address checked is the one dialed. When Node.js sends requests through a proxy (`NODE_USE_ENV_PROXY`), the address checked is the proxy's.
+
+Allow what is public rather than listing what is not: `0.0.0.0` and `::` also reach the local machine.
+
+With it set, installs run on a worker thread the instance keeps until `teardown()`. An install still pending then is rejected, and the instance installs nothing after it. The thread loads files from the package, so a bundled host has to keep `isolated-function` external: otherwise each install is rejected with `MODULE_NOT_FOUND`. Omit it and installs connect without a check. It does not apply to the connections the code itself opens: those follow the `ssrf` option of the call.
+
 #### esbuild
 
 Type: `object`

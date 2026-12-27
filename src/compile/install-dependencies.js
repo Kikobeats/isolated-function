@@ -1,7 +1,7 @@
 'use strict'
 
 const { globSync, readFileSync, realpathSync, writeFileSync } = require('fs')
-const { add } = require('upm')
+const upm = require('upm')
 const path = require('path')
 
 const parseSpecifier = require('./parse-specifier')
@@ -133,11 +133,11 @@ const validateDependencies = (dependencies, allowed) => {
   }
 }
 
-module.exports = async ({ dependencies, cwd, allow = {} }) => {
+module.exports = async ({ dependencies, cwd, allow = {}, installer = upm }) => {
   validateDependencies(dependencies, allow.dependencies)
   const { install } = planDependencies(dependencies)
   ensurePackageJson(cwd)
-  return add(install, { dir: cwd, minReleaseAge: 0 })
+  return installer.add(install, { dir: cwd, minReleaseAge: 0 })
 }
 
 module.exports.validateDependencies = validateDependencies

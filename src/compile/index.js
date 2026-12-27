@@ -1,6 +1,6 @@
 'use strict'
 
-const { mkdirSync, readFileSync } = require('fs')
+const { mkdirSync, readFileSync, realpathSync } = require('fs')
 const path = require('path')
 
 const transformDependencies = require('./transform-dependencies')
@@ -14,19 +14,20 @@ const DEFAULT_TMPDIR = path.join(require('os').tmpdir(), 'isolated-fn-deps')
 
 const installQueues = new Map()
 
-const enqueueInstall = (tmpdir, dependencies, allow) => {
-  const pending = installQueues.get(tmpdir) || Promise.resolve()
-  const next = pending.then(() => installDependencies({ dependencies, cwd: tmpdir, allow }))
+const enqueueInstall = (tmpdir, options) => {
+  const dir = realpathSync.native(tmpdir)
+  const pending = installQueues.get(dir) || Promise.resolve()
+  const next = pending.then(() => installDependencies({ ...options, cwd: tmpdir }))
   installQueues.set(
-    tmpdir,
+    dir,
     next.catch(() => {})
   )
-  return next
+  return options.installer ? options.installer.whileOpen(next) : next
 }
 
 module.exports = async (
   snippet,
-  { tmpdir = DEFAULT_TMPDIR, allow = {}, nodePaths = [], esbuild, hostMethods } = {}
+  { tmpdir = DEFAULT_TMPDIR, allow = {}, nodePaths = [], esbuild, hostMethods, installer } = {}
 ) => {
   let content = template(snippet, { hostMethods })
   const phases = { install: 0 }
@@ -57,7 +58,7 @@ module.exports = async (
 
   if (dependencies.length) {
     const elapsed = timeSpan()
-    await enqueueInstall(tmpdir, dependencies, allow)
+    await enqueueInstall(tmpdir, { dependencies, allow, installer })
     phases.install = elapsed()
   }
 

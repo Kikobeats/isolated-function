@@ -25,6 +25,7 @@ const {
 } = require('./compile/shells')
 const { METHOD: SSRF_METHOD, assertCanCheck, start: startDialCheck } = require('./egress')
 const { attach: attachHost } = require('./host')
+const createGuardedInstaller = require('./compile/guarded-installer')
 const compile = require('./compile')
 const { debug } = require('./debug')
 
@@ -144,7 +145,8 @@ const spawn = ({ env, timeout, hasHost, memory, execPath }) => {
   return $('sh', ['-c', `${limits.join(' && ')} && exec "$0" "$@"`, command, '-'], spawnOpts)
 }
 
-module.exports = ({ tmpdir, nodePaths, esbuild } = {}) => {
+module.exports = ({ tmpdir, nodePaths, esbuild, installSsrf } = {}) => {
+  const installer = installSsrf === undefined ? undefined : createGuardedInstaller(installSsrf)
   const shells = createShells()
 
   /**
@@ -222,7 +224,14 @@ module.exports = ({ tmpdir, nodePaths, esbuild } = {}) => {
     const checksDials = typeof ssrf === 'function'
     const hasHost = hostMethods !== undefined || checksDials
     if (hostMethods?.length === 0) throw new TypeError('Expected `host` to expose a method')
-    const compileOpts = { tmpdir, allow, nodePaths, esbuild: callEsbuild ?? esbuild, hostMethods }
+    const compileOpts = {
+      tmpdir,
+      allow,
+      nodePaths,
+      esbuild: callEsbuild ?? esbuild,
+      hostMethods,
+      installer
+    }
     const compilePromise =
       slot === undefined ? compile(snippet, compileOpts) : compileSlot(snippet, slot, compileOpts)
 
@@ -331,6 +340,7 @@ module.exports = ({ tmpdir, nodePaths, esbuild } = {}) => {
 
   isolatedFunction.teardown = async () => {
     shells.clear()
+    await installer?.close()
     const { DEFAULT_TMPDIR } = compile
     const dir = tmpdir || DEFAULT_TMPDIR
     await rm(dir, { recursive: true, force: true })
