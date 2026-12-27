@@ -13,9 +13,8 @@ const request = async url => {
   }
 }
 
-const dial = args =>
+const dial = (args, socket = new net.Socket()) =>
   new Promise(resolve => {
-    const socket = new net.Socket()
     socket.on('error', error => resolve(error.code))
     socket.connect(...args, () => {
       socket.destroy()
@@ -23,9 +22,17 @@ const dial = args =>
     })
   })
 
-const answer = async ({ url, answers, inNestedThread, connect, execArgv }) => {
+const abandonThenDial = args => {
+  const abandoned = new net.Socket()
+  abandoned.connect(...args)
+  abandoned.destroy()
+  return dial(args)
+}
+
+const answer = async ({ url, answers, inNestedThread, connect, abandon, execArgv }) => {
   if (execArgv) return { value: process.execArgv }
   if (connect) return { value: await dial(connect) }
+  if (abandon) return { value: await abandonThenDial(abandon) }
   let lookups = 0
   if (answers) {
     dns.lookup = (hostname, options, callback) => {

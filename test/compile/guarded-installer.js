@@ -13,6 +13,7 @@ const { setTimeout } = require('node:timers/promises')
 const { execFile, execFileSync } = require('node:child_process')
 const { promisify } = require('node:util')
 const { createServer } = require('node:http')
+const { createServer: createTcpServer } = require('node:net')
 const { once } = require('node:events')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
@@ -211,6 +212,21 @@ test('installSsrf › a thread started inside the install thread is checked too'
   const allows = startThread(t, () => true)
   t.is((await allows({ url: server.url, inNestedThread: true })).value, 'ok')
   t.is((await allows({ url: '', inNestedThread: true })).value, 'idle')
+})
+
+test('installSsrf › a socket destroyed while the host decides is not dialed', async t => {
+  let connections = 0
+  const server = createTcpServer(socket => {
+    connections++
+    socket.end()
+  })
+  server.listen(0, LOOPBACK)
+  await once(server, 'listening')
+  t.teardown(() => server.close())
+  const ask = startThread(t, () => true)
+  const { value } = await ask({ abandon: [server.address().port, LOOPBACK] })
+  await setTimeout(200)
+  t.deepEqual({ value, connections }, { value: 'connected', connections: 1 })
 })
 
 test('installSsrf › reports a lookup that fails', async t => {
