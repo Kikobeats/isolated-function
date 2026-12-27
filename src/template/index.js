@@ -89,12 +89,21 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
   const reportCrash = error => {
     if (crashed) return
     crashed = true
-    closeChannel()
-    const exitCode = responded ? 1 : 0
-    if (responded) writeAll(2, traceOf(error) + '\\n')
-    else respondError(error, performance.now() - t0, response => writeAll(1, response))
-    /* An exit listener that throws stops the first call; the second skips the listeners. */
-    try { exit(exitCode) } finally { exit(exitCode) }
+    let exitCode = 1
+    try {
+      closeChannel()
+      if (responded) {
+        writeAll(2, traceOf(error) + '\\n')
+      } else {
+        respondError(error, performance.now() - t0, response => writeAll(1, response))
+        exitCode = 0
+      }
+    } catch (cause) {
+      writeAll(2, traceOf(cause) + '\\n')
+    } finally {
+      /* An exit listener that throws stops the first call; the second skips the listeners. */
+      try { exit(exitCode) } finally { exit(exitCode) }
+    }
   }
   process.on('uncaughtException', reportCrash)
   const isSnippetCrashListener = (event, listener) => event === 'uncaughtException' && listener !== reportCrash

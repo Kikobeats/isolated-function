@@ -1016,6 +1016,30 @@ test('a crash raised while another is reported does not replace it', async t => 
   t.is(error.stderr, 'first stack')
 })
 
+test('a crash whose report fails still ends the process', async t => {
+  const emitted = () =>
+    new Promise(() => {
+      require('fs').closeSync(1)
+      setInterval(() => {}, 1000)
+      try {
+        process.emit('uncaughtException', new Error('boom'))
+      } catch {}
+    })
+  const answered = () => {
+    require('fs').closeSync(2)
+    setInterval(() => {}, 1000)
+    setTimeout(() => {
+      throw new Error('boom later')
+    }, 10)
+  }
+
+  for (const snippet of [emitted, answered]) {
+    const error = await t.throwsAsync(isolatedFunction(snippet, { timeout: 5000 })())
+    t.is(error.name, 'ChildProcessError')
+    t.is(error.exitCode, 1)
+  }
+})
+
 test('a crash in an exit listener does not replace the reported one', async t => {
   const fn = isolatedFunction(
     () =>
