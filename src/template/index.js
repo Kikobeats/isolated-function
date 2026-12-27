@@ -29,6 +29,7 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
   const reportedPhases = () => Object.keys(phases).length ? phases : undefined
   const serializeError = ${SERIALIZE_ERROR}
   const exit = process.exit.bind(process)
+  const disconnect = process.disconnect?.bind(process)
   const writeStderr = process.stderr.write.bind(process.stderr)
   let responded = false
   const respond = (isFulfilled, value, run, logs, done) => {
@@ -47,7 +48,7 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
     }
   }
 
-  const closeChannel = () => { if (process.connected) process.disconnect() }
+  const closeChannel = () => { if (process.connected) disconnect() }
 
   const respondError = (error, run, done) => {
     const attempt = (failure, logs, otherwise) => {
@@ -63,6 +64,15 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
           attempt(new TypeError('The error cannot be converted to JSON'), {}))))
   }
 
+  const traceOf = error => {
+    try {
+      const stack = error?.stack
+      return typeof stack === 'string' ? stack : process.getBuiltinModule('util').inspect(error)
+    } catch {
+      return 'The error cannot be printed'
+    }
+  }
+
   let t0
   let crashed = false
   const reportCrash = error => {
@@ -72,9 +82,7 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
       closeChannel()
       return respondError(error, performance.now() - t0, () => exit(0))
     }
-    const stack = error?.stack
-    const trace = typeof stack === 'string' ? stack : process.getBuiltinModule('util').inspect(error)
-    writeStderr(trace + '\\n', () => exit(1))
+    writeStderr(traceOf(error) + '\\n', () => exit(1))
   }
   process.on('uncaughtException', reportCrash)
   const isSnippetCrashListener = (event, listener) => event === 'uncaughtException' && listener !== reportCrash

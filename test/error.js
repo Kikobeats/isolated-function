@@ -855,6 +855,55 @@ test('a reported crash starts no further host call', async t => {
   t.is(calls, 0)
 })
 
+test('replacing disconnect cannot stop a crash from being reported', async t => {
+  let calls = 0
+  const throwing = () =>
+    new Promise(() => {
+      process.disconnect = () => {
+        throw new Error('from disconnect')
+      }
+      setTimeout(() => {
+        throw new Error('boom later')
+      }, 10)
+    })
+  const ignoring = () =>
+    new Promise(() => {
+      process.disconnect = () => {}
+      console.log('x'.repeat(5e6))
+      setTimeout(() => {
+        throw new Error('boom later')
+      }, 10)
+      setTimeout(() => globalThis.__isolated_host('late', []), 10)
+    })
+
+  for (const snippet of [throwing, ignoring]) {
+    const fn = isolatedFunction(snippet, {
+      throwError: false,
+      host: { late: () => ++calls },
+      timeout: 10000
+    })
+    t.is((await fn()).value.message, 'boom later')
+  }
+  t.is(calls, 0)
+})
+
+test('a crash after the result that cannot be printed still rejects', async t => {
+  const fn = isolatedFunction(() => {
+    setTimeout(() => {
+      throw Object.defineProperty(new Error('boom later'), 'stack', {
+        get () {
+          throw new Error('from the getter')
+        }
+      })
+    }, 10)
+  })
+
+  const error = await t.throwsAsync(fn())
+
+  t.is(error.exitCode, 1)
+  t.is(error.stderr, 'The error cannot be printed')
+})
+
 test('a reported crash ends a process that still has work', async t => {
   const fn = isolatedFunction(
     () =>
