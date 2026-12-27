@@ -13,8 +13,9 @@ const request = async url => {
   }
 }
 
-const dial = (args, socket = new net.Socket()) =>
+const dial = args =>
   new Promise(resolve => {
+    const socket = new net.Socket()
     socket.on('error', error => resolve(error.code))
     socket.connect(...args, () => {
       socket.end()

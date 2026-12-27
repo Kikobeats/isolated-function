@@ -57,13 +57,11 @@ module.exports = (file, ssrf) => {
     channel.postMessage({ answerTo: id, allowed: decide(ssrf, address, port) })
   }
 
+  const execArgv = [...connectionFlags(process.execArgv), '--require', GUARD]
   const worker = withEnvironmentData(
     CHANNEL,
     name,
-    () => {
-      const execArgv = [...connectionFlags(process.execArgv), '--require', GUARD]
-      return new Worker(file, { env: SHARE_ENV, execArgv })
-    }
+    () => new Worker(file, { env: SHARE_ENV, execArgv })
   )
   worker.once('exit', () => channel.close())
   return worker
