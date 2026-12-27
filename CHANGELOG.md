@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### 0.3.4 (2026-12-27)
+
+
+### Bug Fixes
+
+* **template:** report a crash the function does not await as its failed result ([#112](https://github.com/Kikobeats/isolated-function/issues/112)) ([86728a2](https://github.com/Kikobeats/isolated-function/commit/86728a231bb398c064ca2c742d533eb1549f0b4f))
+
 ### 0.3.3 (2026-12-27)
 
 
