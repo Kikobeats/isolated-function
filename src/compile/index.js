@@ -21,7 +21,7 @@ const enqueueInstall = (tmpdir, options) => {
     tmpdir,
     next.catch(() => {})
   )
-  return next
+  return options.installer ? options.installer.whileOpen(next) : next
 }
 
 module.exports = async (

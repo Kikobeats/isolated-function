@@ -34,6 +34,7 @@ const refusal = host =>
 const guardedLookup = (lookup, port) => (hostname, options, callback) =>
   lookup(hostname, { ...options, all: true }, async (error, records) => {
     if (error) return callback(error)
+    if (records.length === 0) return callback(refusal(hostname))
     const answers = await Promise.all(records.map(({ address }) => isAllowed(address, port)))
     if (!answers.every(Boolean)) return callback(refusal(hostname))
     if (options.all) return callback(null, records)
@@ -50,19 +51,19 @@ net.Socket.prototype.connect = function (...args) {
     return this
   }
 
-  const { host } = options
-  const port = Number(options.port)
+  const { host, port } = options
+  const checked = { ...options, host, port }
 
   if (!net.isIP(host)) {
-    const lookup = guardedLookup(options.lookup ?? dns.lookup, port)
-    return connect.call(this, { ...options, lookup }, onConnect)
+    const lookup = guardedLookup(options.lookup ?? dns.lookup, Number(port))
+    return connect.call(this, { ...checked, lookup }, onConnect)
   }
 
   this.connecting = true
-  isAllowed(host, port).then(allowed => {
+  isAllowed(host, Number(port)).then(allowed => {
     if (this.destroyed) return
     if (!allowed) return this.destroy(refusal(host))
-    connect.call(this, options, onConnect)
+    connect.call(this, checked, onConnect)
   })
   return this
 }

@@ -31,9 +31,17 @@ const abandonThenDial = args => {
   return dial(args)
 }
 
-const answer = async ({ url, answers, inNestedThread, connect, abandon, execArgv }) => {
+const rewriteThenDial = ({ port, host, rewritten }) => {
+  const options = { port, host }
+  const dialed = dial([options])
+  Object.assign(options, rewritten)
+  return dialed
+}
+
+const answer = async ({ url, answers, inNestedThread, connect, abandon, rewrite, execArgv }) => {
   if (execArgv) return { value: process.execArgv }
   if (connect) return { value: await dial(connect) }
+  if (rewrite) return { value: await rewriteThenDial(rewrite) }
   if (abandon) return { value: await abandonThenDial(abandon) }
   let lookups = 0
   if (answers) {

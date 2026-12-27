@@ -34,6 +34,7 @@ const releaseLocks = dir => {
 module.exports = ssrf => {
   assertSsrf(ssrf)
   const workers = new Set()
+  const waiting = new Set()
   let current
   let closed = false
 
@@ -88,10 +89,18 @@ module.exports = ssrf => {
       worker.postMessage({ id, specs, options })
     })
 
+  const whileOpen = install =>
+    new Promise((resolve, reject) => {
+      install.then(resolve, reject).finally(() => waiting.delete(reject))
+      if (closed) return reject(stoppedError())
+      waiting.add(reject)
+    })
+
   const close = async () => {
     closed = true
+    for (const reject of waiting) reject(stoppedError())
     await Promise.all([...workers].map(worker => worker.terminate()))
   }
 
-  return { add, close }
+  return { add, whileOpen, close }
 }

@@ -244,6 +244,22 @@ test('installSsrf › a socket destroyed while the host decides is not dialed', 
   t.is(server.connections.length, 1)
 })
 
+test('installSsrf › dials what it checked when the options change afterwards', async t => {
+  const checked = await listen(t)
+  const other = await listen(t)
+  const ask = startThread(t, () => true)
+  const rewrite = { port: checked.port, host: LOOPBACK, rewritten: { port: other.port } }
+  t.is((await ask({ rewrite })).value, 'connected')
+  while (checked.connections.length + other.connections.length === 0) await setTimeout(10)
+  t.deepEqual([checked.connections.length, other.connections.length], [1, 0])
+})
+
+test('installSsrf › refuses a lookup that answers with no address', async t => {
+  const ask = startThread(t, () => true)
+  const { value } = await ask({ url: 'http://empty.test', answers: [[]] })
+  t.is(value, 'ERESERVEDADDRESSRANGE')
+})
+
 test('installSsrf › reports a lookup that fails', async t => {
   const ask = startThread(t, () => true)
   const { value } = await ask({ url: 'http://unresolvable.test', answers: ['EAI_AGAIN'] })
@@ -340,7 +356,11 @@ const inHost = async (flags, script, env) => {
   return JSON.parse(stdout)
 }
 
-test('installSsrf › the thread keeps the connection flags of the host', async t => {
+const testWithEnvProxy = process.allowedNodeEnvironmentFlags.has('--use-env-proxy')
+  ? test
+  : test.skip
+
+testWithEnvProxy('installSsrf › the thread keeps the connection flags of the host', async t => {
   const flags = [
     '--use-env-proxy',
     '--no-use-env-proxy',
@@ -368,7 +388,7 @@ test('installSsrf › the thread keeps the connection flags of the host', async 
   t.is(execArgv.at(-2), '--require')
 })
 
-test('installSsrf › the thread sends requests through the proxy the host was told to use', async t => {
+testWithEnvProxy('installSsrf › the thread sends requests through the proxy the host was told to use', async t => {
   const proxy = await serve(t, send('via proxy'))
   const value = await inHost(
     ['--use-env-proxy'],
@@ -440,6 +460,26 @@ test.serial('installSsrf › teardown waits for a thread that failed and has not
   await installer.close()
   t.is(threads[0].threadId, -1)
   await rejected
+})
+
+test.serial('installSsrf › teardown rejects an install queued behind another instance', async t => {
+  const silent = await serve(t, () => {})
+  const tmpdir = temporaryDir(t)
+  const options = { tmpdir, installSsrf: () => true }
+  const [ahead, queued] = [instance(t, options), instance(t, options)]
+  const stopped = { message: 'The install thread stopped' }
+  const install = isolatedFunction =>
+    t.throwsAsync(run(isolatedFunction, `local-pkg@${silent.url}/pkg.tgz`), stopped)
+
+  const first = install(ahead)
+  await firstRequest(silent)
+  const second = install(queued)
+  await queued.teardown()
+  await second
+  const late = install(queued)
+  await late
+  await ahead.teardown()
+  await first
 })
 
 test.serial('installSsrf › teardown stops running, queued and unstarted installs', async t => {
