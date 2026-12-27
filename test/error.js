@@ -979,7 +979,41 @@ test('a crash that cannot be written rejects without waiting for the timeout', a
     { timeout: 5000 }
   )
 
-  await t.throwsAsync(fn(), { name: 'ChildProcessError' })
+  const error = await t.throwsAsync(fn(), { name: 'ChildProcessError' })
+
+  t.true(error.message.includes('EBADF'), error.message)
+})
+
+test('a crash raised while another is reported does not replace it', async t => {
+  const pending = () =>
+    new Promise(() => {
+      setTimeout(() => {
+        throw Object.defineProperty(new Error('first'), 'bad', {
+          enumerable: true,
+          get () {
+            process.emit('uncaughtException', new Error('second'))
+            return 'read'
+          }
+        })
+      }, 10)
+    })
+  const answered = () => {
+    setTimeout(() => {
+      throw Object.defineProperty(new Error('first'), 'stack', {
+        get () {
+          process.emit('uncaughtException', new Error('second'))
+          return 'first stack'
+        }
+      })
+    }, 10)
+  }
+
+  const result = await isolatedFunction(pending, { throwError: false, timeout: 5000 })()
+  const error = await t.throwsAsync(isolatedFunction(answered, { timeout: 5000 })())
+
+  t.is(result.value.message, 'first')
+  t.is(error.exitCode, 1)
+  t.is(error.stderr, 'first stack')
 })
 
 test('a crash in an exit listener does not replace the reported one', async t => {

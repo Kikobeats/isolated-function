@@ -72,7 +72,7 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
     attempt(error, logging, () =>
       attempt(error, {}, cause =>
         attempt(cause, {}, () =>
-          attempt(new TypeError('The error cannot be converted to JSON'), {}))))
+          respond(false, serializeError(new TypeError('The error cannot be converted to JSON')), run, {}, write))))
   }
 
   const traceOf = error => {
@@ -85,7 +85,10 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
   }
 
   let t0
+  let crashed = false
   const reportCrash = error => {
+    if (crashed) return
+    crashed = true
     closeChannel()
     const exitCode = responded ? 1 : 0
     if (responded) writeAll(2, traceOf(error) + '\\n')
