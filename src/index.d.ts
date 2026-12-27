@@ -141,6 +141,14 @@ export interface IsolatedFunctionOptions {
   throwError?: boolean
   /** Executable that runs in place of `node`, given the same arguments and environment. Use it to start the code through a wrapper, such as one that switches to another user. Defaults to `node` from `PATH`. */
   execPath?: string
+  /**
+   * Directory this call installs its dependencies into, in place of the
+   * instance's `tmpdir`. Installs into one directory run one at a time, and
+   * installs into different directories run at the same time. Keep it
+   * outside the instance's `tmpdir`: `teardown()` removes everything in there,
+   * and a directory inside it also finds the packages installed there.
+   */
+  tmpdir?: string
   /** Configuration for allowed permissions and dependencies */
   allow?: AllowOptions
   /**

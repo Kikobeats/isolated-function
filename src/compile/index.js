@@ -7,22 +7,19 @@ const transformDependencies = require('./transform-dependencies')
 const installDependencies = require('./install-dependencies')
 const detectDependencies = require('./detect-dependencies')
 const timeSpan = require('@kikobeats/time-span')()
+const createKeyedQueue = require('./keyed-queue')
 const template = require('../template')
 const build = require('./build')
 
 const DEFAULT_TMPDIR = path.join(require('os').tmpdir(), 'isolated-fn-deps')
 
-const installQueues = new Map()
+const installs = createKeyedQueue()
 
 const enqueueInstall = (tmpdir, options) => {
-  const dir = realpathSync.native(tmpdir)
-  const pending = installQueues.get(dir) || Promise.resolve()
-  const next = pending.then(() => installDependencies({ ...options, cwd: tmpdir }))
-  installQueues.set(
-    dir,
-    next.catch(() => {})
+  const install = installs.run(realpathSync.native(tmpdir), () =>
+    installDependencies({ ...options, cwd: tmpdir })
   )
-  return options.installer ? options.installer.whileOpen(next) : next
+  return options.installer ? options.installer.whileOpen(install) : install
 }
 
 module.exports = async (

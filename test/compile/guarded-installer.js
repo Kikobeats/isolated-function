@@ -115,6 +115,60 @@ test('without installSsrf › a tarball on loopback installs', async t => {
   t.is(await run(instance(t), `local-pkg@${server.url}/pkg.tgz`), 'local-pkg')
 })
 
+const MODES = [
+  ['without installSsrf', {}],
+  ['installSsrf', { installSsrf: () => true }]
+]
+
+for (const [mode, options] of MODES) {
+  test(`${mode} › a hung install delays only the calls that share its tmpdir`, async t => {
+    const silent = await serve(t, () => {})
+    const server = await serve(t, send(tarball(t, { name: 'local-pkg' })))
+    const isolatedFunction = instance(t, options)
+    const runIn = (tmpdir, specifier) => isolatedFunction(requireOf(specifier), { tmpdir })()
+
+    let hungSettled = false
+    runIn(temporaryDir(t), `hung-pkg@${silent.url}/pkg.tgz`)
+      .catch(() => {})
+      .finally(() => {
+        hungSettled = true
+      })
+    await firstRequest(silent)
+
+    const tmpdir = temporaryDir(t)
+    const { value } = await runIn(tmpdir, `local-pkg@${server.url}/pkg.tgz`)
+    t.is(value, 'local-pkg')
+    t.false(hungSettled)
+    t.true(existsSync(join(tmpdir, 'node_modules', 'local-pkg')))
+  })
+}
+
+test('a call that names no tmpdir installs into the one of its instance', async t => {
+  const server = await serve(t, send(tarball(t, { name: 'local-pkg' })))
+  const tmpdir = temporaryDir(t)
+  const code = requireOf(`local-pkg@${server.url}/pkg.tgz`)
+  const { value } = await instance(t, { tmpdir })(code, { tmpdir: undefined })()
+  t.is(value, 'local-pkg')
+  t.true(existsSync(join(tmpdir, 'node_modules', 'local-pkg')))
+})
+
+test('the tmpdir of a call is a non-empty string', t => {
+  const isolatedFunction = instance(t)
+  for (const tmpdir of ['', 42, null]) {
+    t.throws(() => isolatedFunction(() => 1, { tmpdir }), {
+      instanceOf: TypeError,
+      message: 'Expected `tmpdir` to be a non-empty string'
+    })
+  }
+})
+
+test('the tmpdir of an instance is not checked for code that installs nothing', async t => {
+  for (const tmpdir of ['', null]) {
+    const { value } = await createIsolatedFunction({ tmpdir })(() => 1)()
+    t.is(value, 1)
+  }
+})
+
 test('installSsrf › refuses a tarball on a literal address', async t => {
   const server = await serve(t, send(tarball(t, { name: 'local-pkg' })))
   const isolatedFunction = instance(t, { installSsrf: isPublic })
@@ -127,10 +181,9 @@ test('installSsrf › refuses a tarball on a literal address', async t => {
 test('installSsrf › refuses a name that resolves to a refused address', async t => {
   const server = await serve(t, send(tarball(t, { name: 'local-pkg' })))
   const isolatedFunction = instance(t, { installSsrf: isPublic })
-  await t.throwsAsync(
-    run(isolatedFunction, `local-pkg@http://localhost:${server.port}/pkg.tgz`),
-    { message: /^Tarball / }
-  )
+  await t.throwsAsync(run(isolatedFunction, `local-pkg@http://localhost:${server.port}/pkg.tgz`), {
+    message: /^Tarball /
+  })
   t.deepEqual(server.requests, [])
 })
 
@@ -380,23 +433,23 @@ testWithEnvProxy('installSsrf › the thread keeps the connection flags of the h
     '--dns_result_order',
     'ipv4first'
   ]
-  const execArgv = await inHost(
-    ['--expose-gc', ...flags],
-    'worker.postMessage({ execArgv: true })'
-  )
+  const execArgv = await inHost(['--expose-gc', ...flags], 'worker.postMessage({ execArgv: true })')
   t.deepEqual(execArgv.slice(0, -2), flags)
   t.is(execArgv.at(-2), '--require')
 })
 
-testWithEnvProxy('installSsrf › the thread sends requests through the proxy the host was told to use', async t => {
-  const proxy = await serve(t, send('via proxy'))
-  const value = await inHost(
-    ['--use-env-proxy'],
-    "worker.postMessage({ url: 'http://registry.invalid/' })",
-    { HTTP_PROXY: proxy.url, http_proxy: proxy.url, NO_PROXY: '', no_proxy: '' }
-  )
-  t.is(value, 'via proxy')
-})
+testWithEnvProxy(
+  'installSsrf › the thread sends requests through the proxy the host was told to use',
+  async t => {
+    const proxy = await serve(t, send('via proxy'))
+    const value = await inHost(
+      ['--use-env-proxy'],
+      "worker.postMessage({ url: 'http://registry.invalid/' })",
+      { HTTP_PROXY: proxy.url, http_proxy: proxy.url, NO_PROXY: '', no_proxy: '' }
+    )
+    t.is(value, 'via proxy')
+  }
+)
 
 const interruptInstall = async (t, lockOwner) => {
   const threads = trackThreads(t)
