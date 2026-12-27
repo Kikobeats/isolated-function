@@ -1,6 +1,6 @@
 'use strict'
 
-const { globSync, readFileSync, realpathSync, writeFileSync } = require('fs')
+const { readFileSync, realpathSync, writeFileSync } = require('fs')
 const upm = require('upm')
 const path = require('path')
 
@@ -72,19 +72,26 @@ const planDependencies = dependencies => {
 
 const samePackageDir = (dir, name) => dir.endsWith(`${path.sep}${name.split('/').join(path.sep)}`)
 
-const installedPackages = cwd => {
-  let files
-  try {
-    files = globSync('node_modules/.upm/**/package.json', { cwd })
-  } catch {
-    return []
-  }
+const packageNodeModules = dir => {
+  const parent = path.dirname(dir)
+  return path.basename(parent).startsWith('@') ? path.dirname(parent) : parent
+}
+
+const dependencyClosure = (cwd, mods) => {
+  const pending = mods.map(mod => path.join(cwd, 'node_modules', mod))
+  const visited = new Set()
   const packages = []
-  for (const rel of files) {
-    const file = path.join(cwd, rel)
+  while (pending.length) {
     try {
-      const pkg = JSON.parse(readFileSync(file, 'utf8'))
-      packages.push({ dir: realpathSync(path.dirname(file)), name: pkg.name, version: pkg.version })
+      const dir = realpathSync(pending.pop())
+      if (visited.has(dir)) continue
+      visited.add(dir)
+      const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'))
+      packages.push({ dir, name: pkg.name, version: pkg.version })
+      const nodeModules = packageNodeModules(dir)
+      for (const dep of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) {
+        pending.push(path.join(nodeModules, dep))
+      }
     } catch {}
   }
   return packages
@@ -95,7 +102,7 @@ const installedPackages = cwd => {
 const bundleAliases = (cwd, requireAs) => {
   const aliased = [...requireAs].filter(([spec, mod]) => mod !== extractPackageName(spec))
   if (aliased.length === 0) return {}
-  const packages = installedPackages(cwd)
+  const packages = dependencyClosure(cwd, [...new Set(requireAs.values())])
   const alias = {}
   for (const [, mod] of aliased) {
     let own
