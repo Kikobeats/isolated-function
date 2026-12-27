@@ -105,7 +105,7 @@ const dependencyClosure = (cwd, mods) => {
 const bundleAliases = (cwd, requireAs) => {
   const aliased = [...requireAs].filter(([spec, mod]) => mod !== extractPackageName(spec))
   if (aliased.length === 0) return {}
-  const packages = dependencyClosure(cwd, [...new Set(requireAs.values())])
+  const packages = dependencyClosure(cwd, [...requireAs.values()])
   const alias = {}
   for (const [, mod] of aliased) {
     let own

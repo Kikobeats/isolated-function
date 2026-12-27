@@ -268,12 +268,14 @@ test('bundles one copy of a version another package already depends on', async t
   t.is(content.split('num - num + 1').length - 1, 1)
 })
 
-const storePackage = (cwd, entry, folder, pkg) => {
-  const dir = join(cwd, 'node_modules', '.upm', entry, 'node_modules', folder)
+const writePackage = (dir, pkg) => {
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg))
   return realpathSync(dir)
 }
+
+const storePackage = (cwd, entry, folder, pkg) =>
+  writePackage(join(cwd, 'node_modules', '.upm', entry, 'node_modules', folder), pkg)
 
 const link = (target, path) => {
   mkdirSync(dirname(path), { recursive: true })
@@ -384,14 +386,12 @@ test('bundleAliases finds copies bundled inside a package', t => {
     version: '1.0.0',
     dependencies: { inner: '1.0.0' }
   })
-  const bundle = (folder, pkg) => {
-    const dir = join(host, 'node_modules', folder)
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg))
-    return dir
-  }
-  bundle('inner', { name: 'inner', version: '1.0.0', dependencies: { ms: '2.1.2' } })
-  const bundledMs = bundle('ms', { name: 'ms', version: '2.1.2' })
+  writePackage(join(host, 'node_modules', 'inner'), {
+    name: 'inner',
+    version: '1.0.0',
+    dependencies: { ms: '2.1.2' }
+  })
+  const bundledMs = writePackage(join(host, 'node_modules', 'ms'), { name: 'ms', version: '2.1.2' })
   linkTop(cwd, 'host', host)
 
   t.deepEqual(aliasesFor(cwd, ['host@1.0.0', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': bundledMs })
