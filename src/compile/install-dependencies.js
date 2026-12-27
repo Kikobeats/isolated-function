@@ -72,6 +72,14 @@ const planDependencies = dependencies => {
 
 const samePackageDir = (dir, name) => dir.endsWith(`${path.sep}${name.split('/').join(path.sep)}`)
 
+const isPackageName = name => {
+  try {
+    return extractPackageName(name) === name
+  } catch {
+    return false
+  }
+}
+
 const packageLink = (from, name) => {
   const link = path.join(from, 'node_modules', name)
   const parent = path.dirname(from)
@@ -94,7 +102,9 @@ const dependencyClosure = (cwd, mods) => {
         ...pkg.optionalDependencies,
         ...pkg.peerDependencies
       }
-      for (const name of Object.keys(dependencies)) pending.push(packageLink(dir, name))
+      for (const name of Object.keys(dependencies).filter(isPackageName)) {
+        pending.push(packageLink(dir, name))
+      }
     } catch {}
   }
   return packages

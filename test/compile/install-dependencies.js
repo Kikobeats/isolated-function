@@ -11,7 +11,7 @@ const {
 } = require('fs')
 const { execSync } = require('child_process')
 const { tmpdir } = require('os')
-const { dirname, join } = require('path')
+const { dirname, join, relative } = require('path')
 const test = require('ava')
 
 const {
@@ -395,6 +395,19 @@ test('bundleAliases finds copies bundled inside a package', t => {
   linkTop(cwd, 'host', host)
 
   t.deepEqual(aliasesFor(cwd, ['host@1.0.0', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': bundledMs })
+})
+
+test('bundleAliases ignores dependency names that are paths', t => {
+  const cwd = storeWithTwoMs(t)
+  const outside = writePackage(join(freshDir(t), 'outside'), { name: 'ms', version: '2.1.2' })
+  const host = storePackage(cwd, 'host@1.0.0-z', 'host', {})
+  writePackage(join(host, 'node_modules', 'inner', 'fixture'), { name: 'ms', version: '2.1.2' })
+  linkTop(cwd, 'host', host)
+
+  for (const name of [relative(join(host, 'node_modules'), outside), 'inner/fixture']) {
+    writePackage(host, { name: 'host', version: '1.0.0', dependencies: { [name]: '1.0.0' } })
+    t.deepEqual(aliasesFor(cwd, ['host@1.0.0', 'ms@2.1.2', 'ms@2.0.0']), {}, name)
+  }
 })
 
 test('bundleAliases skips a dependency that is missing or has a broken manifest', t => {
