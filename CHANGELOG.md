@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### 0.3.1 (2026-12-27)
+
+
+### Features
+
+* apply ssrf and hosts to UDP sockets and DNS servers ([#109](https://github.com/Kikobeats/isolated-function/issues/109)) ([9654578](https://github.com/Kikobeats/isolated-function/commit/9654578dc68235666b1edd31fd13c06b822c3dfd))
+
 ## 0.3.0 (2026-12-10)
 
 
