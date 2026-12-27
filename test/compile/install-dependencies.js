@@ -1,9 +1,18 @@
 'use strict'
 
-const { mkdtempSync, readFileSync, rmSync } = require('fs')
+const {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} = require('fs')
 const { execSync } = require('child_process')
 const { tmpdir } = require('os')
-const { join } = require('path')
+const { dirname, join, relative, sep } = require('path')
 const test = require('ava')
 
 const {
@@ -258,6 +267,211 @@ test('bundles one copy of a version another package already depends on', async t
 
   t.is(content.split('number - number').length - 1, 1)
   t.is(content.split('num - num + 1').length - 1, 1)
+})
+
+const writePackage = (dir, pkg) => {
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg))
+  return realpathSync.native(dir)
+}
+
+const storePackage = (cwd, entry, folder, pkg) =>
+  writePackage(join(cwd, 'node_modules', '.upm', entry, 'node_modules', folder), pkg)
+
+const link = (target, path) => {
+  mkdirSync(dirname(path), { recursive: true })
+  symlinkSync(relative(realpathSync.native(dirname(path)), target), path)
+}
+
+const linkTop = (cwd, folder, dir) => link(dir, join(cwd, 'node_modules', folder))
+
+const storeWithTwoMs = (t, cwd = freshDir(t)) => {
+  for (const version of ['2.1.2', '2.0.0']) {
+    const folder = `2-ms-${version}`
+    linkTop(
+      cwd,
+      folder,
+      storePackage(cwd, `${folder}@${version}-a`, folder, { name: 'ms', version })
+    )
+  }
+  const other = storePackage(cwd, 'other@1.0.0-a', 'other', {
+    name: 'other',
+    version: '1.0.0',
+    dependencies: { ms: '2.1.2' }
+  })
+  const otherMs = storePackage(cwd, 'ms@2.1.2-a', 'ms', { name: 'ms', version: '2.1.2' })
+  link(otherMs, join(dirname(other), 'ms'))
+  linkTop(cwd, 'other', other)
+  return cwd
+}
+
+const aliasesFor = (cwd, dependencies) =>
+  installDependencies.bundleAliases(
+    cwd,
+    installDependencies.planDependencies(dependencies).requireAs
+  )
+
+test('bundleAliases ignores copies the function does not depend on', t => {
+  const cwd = storeWithTwoMs(t)
+
+  t.deepEqual(aliasesFor(cwd, ['ms@2.1.2', 'ms@2.0.0']), {})
+})
+
+test('bundleAliases points an alias at the copy its dependency uses', t => {
+  const cwd = storeWithTwoMs(t)
+  const debug = storePackage(cwd, 'debug@4.3.4-z', 'debug', {
+    name: 'debug',
+    version: '4.3.4',
+    dependencies: { ms: '2.1.2' }
+  })
+  const debugMs = storePackage(cwd, 'ms@2.1.2-z', 'ms', { name: 'ms', version: '2.1.2' })
+  link(debugMs, join(dirname(debug), 'ms'))
+  linkTop(cwd, 'debug', debug)
+
+  t.deepEqual(aliasesFor(cwd, ['debug@4.3.4', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': debugMs })
+})
+
+test('bundleAliases follows optional dependencies of a scoped package', t => {
+  const cwd = storeWithTwoMs(t)
+  const wrap = storePackage(cwd, '@scope+wrap@1.0.0-z', '@scope/wrap', {
+    name: '@scope/wrap',
+    version: '1.0.0',
+    optionalDependencies: { ms: '2.1.2' }
+  })
+  const wrapMs = storePackage(cwd, 'ms@2.1.2-z', 'ms', { name: 'ms', version: '2.1.2' })
+  link(wrapMs, join(dirname(dirname(wrap)), 'ms'))
+  linkTop(cwd, '@scope/wrap', wrap)
+
+  t.deepEqual(aliasesFor(cwd, ['@scope/wrap@1.0.0', 'ms@2.1.2', 'ms@2.0.0']), {
+    '2-ms-2.1.2': wrapMs
+  })
+})
+
+test('bundleAliases walks transitive dependencies through a cycle', t => {
+  const cwd = storeWithTwoMs(t)
+  const first = storePackage(cwd, 'first@1.0.0-z', 'first', {
+    name: 'first',
+    version: '1.0.0',
+    dependencies: { second: '1.0.0' }
+  })
+  const second = storePackage(cwd, 'second@1.0.0-z', 'second', {
+    name: 'second',
+    version: '1.0.0',
+    dependencies: { first: '1.0.0', ms: '2.1.2' }
+  })
+  const secondMs = storePackage(cwd, 'ms@2.1.2-z', 'ms', { name: 'ms', version: '2.1.2' })
+  link(second, join(dirname(first), 'second'))
+  link(first, join(dirname(second), 'first'))
+  link(secondMs, join(dirname(second), 'ms'))
+  linkTop(cwd, 'first', first)
+
+  t.deepEqual(aliasesFor(cwd, ['first@1.0.0', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': secondMs })
+})
+
+test('bundleAliases follows peer dependencies', async t => {
+  t.timeout(30_000)
+  const cwd = freshDir(t)
+  const dependencies = ['use-sync-external-store@1.2.0', 'react@18.3.1', 'react@17.0.2']
+  await installDependencies({ dependencies, cwd })
+  const store = realpathSync.native(join(cwd, 'node_modules', 'use-sync-external-store'))
+  const peer = realpathSync.native(join(dirname(store), 'react'))
+
+  t.deepEqual(aliasesFor(cwd, dependencies), { '5-react-18.3.1': peer })
+})
+
+test('bundleAliases finds copies bundled inside a package', t => {
+  const cwd = storeWithTwoMs(t)
+  const host = storePackage(cwd, 'host@1.0.0-z', 'host', {
+    name: 'host',
+    version: '1.0.0',
+    dependencies: { inner: '1.0.0' }
+  })
+  writePackage(join(host, 'node_modules', 'inner'), {
+    name: 'inner',
+    version: '1.0.0',
+    dependencies: { ms: '2.1.2' }
+  })
+  const bundledMs = writePackage(join(host, 'node_modules', 'ms'), { name: 'ms', version: '2.1.2' })
+  linkTop(cwd, 'host', host)
+
+  t.deepEqual(aliasesFor(cwd, ['host@1.0.0', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': bundledMs })
+})
+
+test('bundleAliases ignores dependency names that are paths', t => {
+  const cwd = storeWithTwoMs(t)
+  const outside = writePackage(join(freshDir(t), 'outside'), { name: 'ms', version: '2.1.2' })
+  const host = storePackage(cwd, 'host@1.0.0-z', 'host', {})
+  writePackage(join(host, 'node_modules', 'inner', 'fixture'), { name: 'ms', version: '2.1.2' })
+  linkTop(cwd, 'host', host)
+
+  const pathFromHost = dir => relative(join(host, 'node_modules'), dir)
+  const otherMs = realpathSync.native(
+    join(cwd, 'node_modules', '.upm', 'other@1.0.0-a', 'node_modules', 'ms')
+  )
+
+  for (const name of [pathFromHost(outside), pathFromHost(otherMs), 'inner/fixture']) {
+    writePackage(host, { name: 'host', version: '1.0.0', dependencies: { [name]: '1.0.0' } })
+    t.deepEqual(aliasesFor(cwd, ['host@1.0.0', 'ms@2.1.2', 'ms@2.0.0']), {}, name)
+  }
+})
+
+test('bundleAliases ignores copies outside the install directory', t => {
+  const project = freshDir(t)
+  const cwd = storeWithTwoMs(t, join(project, 'deps'))
+  const outside = writePackage(join(project, 'node_modules', 'ms'), {
+    name: 'ms',
+    version: '2.1.2'
+  })
+  const host = storePackage(cwd, 'host@1.0.0-z', 'host', {
+    name: 'host',
+    version: '1.0.0',
+    dependencies: { ms: '2.1.2' }
+  })
+  linkTop(cwd, 'host', host)
+  const aliases = () => aliasesFor(cwd, ['host@1.0.0', 'ms@2.1.2', 'ms@2.0.0'])
+
+  t.deepEqual(aliases(), {}, 'ancestor node_modules')
+  link(outside, join(dirname(host), 'ms'))
+  t.deepEqual(aliases(), {}, 'link leading outside')
+})
+
+const testCaseInsensitive = existsSync(__filename.toUpperCase()) ? test : test.skip
+
+testCaseInsensitive('bundleAliases keeps a copy reached through another path casing', t => {
+  const cwd = storeWithTwoMs(t, join(freshDir(t), 'deps'))
+  const debug = storePackage(cwd, 'debug@4.3.4-z', 'debug', {
+    name: 'debug',
+    version: '4.3.4',
+    dependencies: { ms: '2.1.2' }
+  })
+  const debugMs = storePackage(cwd, 'ms@2.1.2-z', 'ms', { name: 'ms', version: '2.1.2' })
+  link(debugMs, join(dirname(debug), 'ms'))
+  symlinkSync(
+    debug.replace(`${sep}deps${sep}`, `${sep}DEPS${sep}`),
+    join(cwd, 'node_modules', 'debug')
+  )
+  const otherCasing = join(dirname(cwd), 'DEPS')
+
+  for (const dir of [cwd, otherCasing]) {
+    t.deepEqual(aliasesFor(dir, ['debug@4.3.4', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': debugMs })
+  }
+})
+
+test('bundleAliases skips a dependency that is missing or has a broken manifest', t => {
+  const cwd = storeWithTwoMs(t)
+  const debug = storePackage(cwd, 'debug@4.3.4-z', 'debug', {
+    name: 'debug',
+    version: '4.3.4',
+    dependencies: { missing: '1.0.0', ms: '2.1.2', broken: '1.0.0' }
+  })
+  const debugMs = storePackage(cwd, 'ms@2.1.2-z', 'ms', { name: 'ms', version: '2.1.2' })
+  const broken = storePackage(cwd, 'broken@1.0.0-z', 'broken', {})
+  writeFileSync(join(broken, 'package.json'), '{')
+  link(debugMs, join(dirname(debug), 'ms'))
+  link(broken, join(dirname(debug), 'broken'))
+  linkTop(cwd, 'debug', debug)
+
+  t.deepEqual(aliasesFor(cwd, ['debug@4.3.4', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': debugMs })
 })
 
 test('runs code requiring two versions of one package', async t => {

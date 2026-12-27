@@ -1,6 +1,6 @@
 'use strict'
 
-const { globSync, readFileSync, realpathSync, writeFileSync } = require('fs')
+const { existsSync, readFileSync, realpathSync, writeFileSync } = require('fs')
 const upm = require('upm')
 const path = require('path')
 
@@ -72,19 +72,40 @@ const planDependencies = dependencies => {
 
 const samePackageDir = (dir, name) => dir.endsWith(`${path.sep}${name.split('/').join(path.sep)}`)
 
-const installedPackages = cwd => {
-  let files
+const isPackageName = name => {
   try {
-    files = globSync('node_modules/.upm/**/package.json', { cwd })
+    return extractPackageName(name) === name
   } catch {
-    return []
+    return false
   }
+}
+
+const packageLink = (from, name) => {
+  const link = path.join(from, 'node_modules', name)
+  const parent = path.dirname(from)
+  return existsSync(link) || parent === from ? link : packageLink(parent, name)
+}
+
+const dependencyClosure = (cwd, mods) => {
+  const root = `${realpathSync.native(path.join(cwd, 'node_modules'))}${path.sep}`
+  const pending = mods.map(mod => packageLink(cwd, mod))
+  const visited = new Set()
   const packages = []
-  for (const rel of files) {
-    const file = path.join(cwd, rel)
+  while (pending.length) {
     try {
-      const pkg = JSON.parse(readFileSync(file, 'utf8'))
-      packages.push({ dir: realpathSync(path.dirname(file)), name: pkg.name, version: pkg.version })
+      const dir = realpathSync.native(pending.pop())
+      if (visited.has(dir) || !dir.startsWith(root)) continue
+      visited.add(dir)
+      const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'))
+      packages.push({ dir, name: pkg.name, version: pkg.version })
+      const dependencies = {
+        ...pkg.dependencies,
+        ...pkg.optionalDependencies,
+        ...pkg.peerDependencies
+      }
+      for (const name of Object.keys(dependencies).filter(isPackageName)) {
+        pending.push(packageLink(dir, name))
+      }
     } catch {}
   }
   return packages
@@ -95,12 +116,12 @@ const installedPackages = cwd => {
 const bundleAliases = (cwd, requireAs) => {
   const aliased = [...requireAs].filter(([spec, mod]) => mod !== extractPackageName(spec))
   if (aliased.length === 0) return {}
-  const packages = installedPackages(cwd)
+  const packages = dependencyClosure(cwd, [...requireAs.values()])
   const alias = {}
   for (const [, mod] of aliased) {
     let own
     try {
-      own = realpathSync(path.join(cwd, 'node_modules', mod))
+      own = realpathSync.native(path.join(cwd, 'node_modules', mod))
     } catch {
       continue
     }
