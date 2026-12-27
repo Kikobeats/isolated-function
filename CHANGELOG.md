@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### 0.3.6 (2026-12-27)
+
+
+### Features
+
+* **compile:** accept a tmpdir per call ([#114](https://github.com/Kikobeats/isolated-function/issues/114)) ([544f830](https://github.com/Kikobeats/isolated-function/commit/544f8303fd673ff756fd30923a3f4d172e94a6b4)), closes [microlink/api#541](https://github.com/microlink/api/issues/541)
+
 ### 0.3.5 (2026-12-27)
 
 ### 0.3.4 (2026-12-27)
