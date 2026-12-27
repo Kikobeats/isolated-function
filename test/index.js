@@ -196,3 +196,34 @@ test('memory profiling', async t => {
   t.is(typeof profiling.phases.run, 'number')
   t.is(typeof profiling.phases.total, 'number')
 })
+
+for (const name of ['assert', 'async_hooks', 'buffer', 'cluster', 'console', 'constants']) {
+  for (const specifier of [name, `node:${name}`]) {
+    test(`require('${specifier}') is the module of Node`, async t => {
+      const fn = isolatedFunction(
+        `() => require('${specifier}') === process.getBuiltinModule('${name}')`
+      )
+      t.true(await run(fn()))
+    })
+  }
+}
+
+test('a builtin required by the slot is the module of Node', async t => {
+  const fn = isolatedFunction(`() => ${isolatedFunction.SLOT}()`, {
+    slot: "() => require('node:buffer') === process.getBuiltinModule('buffer')"
+  })
+  t.true(await run(fn()))
+})
+
+for (const [label, snippet] of [
+  ['child_process', "() => require('child_process').execSync('echo')"],
+  ['node:child_process', "() => require('node:child_process').spawn('echo')"],
+  ['an imported child_process', "async () => (await import('node:child_process')).fork('x')"],
+  ['cluster', "() => require('cluster').fork()"],
+  ['node:cluster', "() => require('node:cluster').fork()"]
+]) {
+  test(`${label} cannot start a process without the permission`, async t => {
+    const fn = isolatedFunction(snippet, { allow: { dependencies: [] } })
+    await t.throwsAsync(fn(), { name: 'PermissionError', message: /ChildProcess/ })
+  })
+}
