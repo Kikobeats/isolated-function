@@ -28,7 +28,11 @@ const answer = async ({ url, answers, inNestedThread, connect, execArgv }) => {
   if (connect) return { value: await dial(connect) }
   let lookups = 0
   if (answers) {
-    dns.lookup = (hostname, options, callback) => callback(null, answers[lookups++])
+    dns.lookup = (hostname, options, callback) => {
+      const records = answers[lookups++]
+      if (typeof records !== 'string') return callback(null, records)
+      callback(Object.assign(new Error(records), { code: records }))
+    }
   }
   const value = await (inNestedThread ? nested(url) : request(url))
   return { value, lookups }
@@ -37,12 +41,17 @@ const answer = async ({ url, answers, inNestedThread, connect, execArgv }) => {
 const nested = url =>
   new Promise((resolve, reject) => {
     const worker = new Worker(__filename, { workerData: { url } })
-    worker.once('message', resolve)
+    let value
+    worker.once('message', message => {
+      value = message
+    })
     worker.once('error', reject)
+    worker.once('exit', () => resolve(value))
   })
 
-if (!isMainThread && workerData?.url) {
-  request(workerData.url).then(value => parentPort.postMessage(value))
+if (!isMainThread && workerData && 'url' in workerData) {
+  const value = workerData.url ? request(workerData.url) : Promise.resolve('idle')
+  value.then(result => parentPort.postMessage(result))
 } else {
   parentPort.on('message', async message => parentPort.postMessage(await answer(message)))
 }

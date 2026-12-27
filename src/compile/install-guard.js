@@ -50,7 +50,7 @@ net.Socket.prototype.connect = function (...args) {
     return this
   }
 
-  const host = options.host || 'localhost'
+  const { host } = options
   const port = Number(options.port)
 
   if (!net.isIP(host)) {
@@ -62,7 +62,6 @@ net.Socket.prototype.connect = function (...args) {
   isAllowed(host, port).then(allowed => {
     if (this.destroyed) return
     if (!allowed) return this.destroy(refusal(host))
-    this.connecting = false
     connect.call(this, options, onConnect)
   })
   return this

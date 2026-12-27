@@ -2,6 +2,7 @@
 
 const {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -15,6 +16,7 @@ const { createServer } = require('node:http')
 const { once } = require('node:events')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
+const { getEnvironmentData } = require('node:worker_threads')
 const { buildSync } = require('esbuild')
 const test = require('ava')
 
@@ -208,6 +210,18 @@ test('installSsrf › a thread started inside the install thread is checked too'
   t.deepEqual(server.requests, [])
   const allows = startThread(t, () => true)
   t.is((await allows({ url: server.url, inNestedThread: true })).value, 'ok')
+  t.is((await allows({ url: '', inNestedThread: true })).value, 'idle')
+})
+
+test('installSsrf › reports a lookup that fails', async t => {
+  const ask = startThread(t, () => true)
+  const { value } = await ask({ url: 'http://unresolvable.test', answers: ['EAI_AGAIN'] })
+  t.is(value, 'EAI_AGAIN')
+})
+
+test('installSsrf › leaves the environment data of the host as it was', t => {
+  startThread(t, () => true)
+  t.is(getEnvironmentData(guardedThread.CHANNEL), undefined)
 })
 
 test('installSsrf › dials the address it checked, without a second lookup', async t => {
@@ -338,28 +352,47 @@ const interruptInstall = async (t, lockOwner) => {
   const installer = createGuardedInstaller(() => true)
   t.teardown(installer.close)
   const dir = projectDir(t)
-  const lock = join(dir, '.upm.editing')
+  const locks = ['.upm.editing', join('node_modules', '.upm.linking')].map(name => join(dir, name))
+  mkdirSync(join(dir, 'node_modules'))
   const silent = await serve(t, () => {})
   const interrupted = installer.add([`local-pkg@${silent.url}/pkg.tgz`], { dir, minReleaseAge: 0 })
   await firstRequest(silent)
-  writeFileSync(lock, `${lockOwner} token\n`)
+  for (const lock of locks) writeFileSync(lock, `${lockOwner} token\n`)
   await Promise.all([
     t.throwsAsync(interrupted, { message: 'The install thread stopped' }),
     threads[0].terminate()
   ])
-  return { installer, dir, lock }
+  return { installer, dir, locks }
 }
 
 test.serial('installSsrf › an install after the thread died starts another', async t => {
-  const { installer, dir, lock } = await interruptInstall(t, process.pid)
-  t.false(existsSync(lock))
+  const { installer, dir, locks } = await interruptInstall(t, process.pid)
+  t.deepEqual(locks.filter(existsSync), [])
   const { added } = await installer.add(['is-number@7.0.0'], { dir, minReleaseAge: 0 })
   t.is(added[0].name, 'is-number')
 })
 
 test.serial('installSsrf › the lock of another process is left alone', async t => {
-  const { lock } = await interruptInstall(t, process.ppid)
-  t.true(existsSync(lock))
+  const { locks } = await interruptInstall(t, process.ppid)
+  t.deepEqual(locks.filter(existsSync), locks)
+})
+
+test.serial('installSsrf › a thread that fails is replaced at once, and reused', async t => {
+  const threads = trackThreads(t)
+  const installer = createGuardedInstaller(() => true)
+  t.teardown(installer.close)
+  const add = spec => installer.add([spec], { dir: projectDir(t), minReleaseAge: 0 })
+  const silent = await serve(t, () => {})
+  const interrupted = add(`local-pkg@${silent.url}/pkg.tgz`)
+  await firstRequest(silent)
+  const rejected = t.throwsAsync(interrupted, { message: 'thread failure' })
+  threads[0].emit('error', new Error('thread failure'))
+  const next = add('is-number@7.0.0')
+  await threads[0].terminate()
+  await rejected
+  await next
+  await add('is-number@7.0.0')
+  t.is(threads.length, 2)
 })
 
 test.serial('installSsrf › teardown stops running, queued and unstarted installs', async t => {
@@ -417,13 +450,15 @@ test('installSsrf › an idle install thread does not keep the process alive', t
     )})
     const dir = ${JSON.stringify(temporaryDir(t))}
     require('fs').writeFileSync(dir + '/package.json', '{}')
-    createGuardedInstaller(() => true)
-      .add(['is-number@7.0.0'], { dir, minReleaseAge: 0 })
-      .then(({ added }) => console.log(added[0].name))
+    const installer = createGuardedInstaller(() => true)
+    const install = () => installer.add(['is-number@7.0.0'], { dir, minReleaseAge: 0 })
+    install()
+      .then(() => install())
+      .then(() => console.log('installed twice'))
   `
   t.is(
     execFileSync('node', ['-e', script], { encoding: 'utf8', timeout: 30000 }).trim(),
-    'is-number'
+    'installed twice'
   )
 })
 

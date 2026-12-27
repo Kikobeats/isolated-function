@@ -54,7 +54,6 @@ module.exports = (file, ssrf) => {
   const channel = new BroadcastChannel(name)
   channel.unref()
   channel.onmessage = ({ data: { id, address, port } }) => {
-    if (id === undefined) return
     channel.postMessage({ answerTo: id, allowed: decide(ssrf, address, port) })
   }
 
