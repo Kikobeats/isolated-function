@@ -600,19 +600,68 @@ test('a thrown value without a stack after the result is printed', async t => {
   t.true(error.stderr.includes('status: 500'), error.stderr)
 })
 
-test('a crash printed by Node does not carry the arguments', async t => {
-  const fn = isolatedFunction(secret => {
-    process.removeAllListeners('uncaughtException')
+test('a null thrown after the result is printed', async t => {
+  const fn = isolatedFunction(() => {
     setTimeout(() => {
-      throw new Error('boom later')
+      throw null // eslint-disable-line no-throw-literal
     }, 10)
-    return secret
+  })
+
+  const error = await t.throwsAsync(fn())
+
+  t.is(error.exitCode, 1)
+  t.is(error.stderr, 'null')
+})
+
+test('a crash after the result prints the stack without the error properties', async t => {
+  const fn = isolatedFunction(() => {
+    setTimeout(() => {
+      throw Object.assign(new Error('boom later'), { token: 'secret-property' })
+    }, 10)
+  })
+
+  const error = await t.throwsAsync(fn())
+
+  t.true(error.stderr.startsWith('Error: boom later\n'), error.stderr)
+  t.false(error.message.includes('secret-property'), error.message)
+})
+
+test('an answer after a reported crash is ignored while the crash is flushed', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(resolve => {
+        console.log('x'.repeat(5e6))
+        setTimeout(() => {
+          resolve('late')
+          throw new Error('boom later')
+        }, 10)
+      }),
+    { throwError: false, timeout: 10000 }
+  )
+
+  t.deepEqual(failure(await fn()), {
+    isFulfilled: false,
+    value: { name: 'Error', message: 'boom later' }
+  })
+})
+
+test('a crash that cannot be reported does not carry the arguments', async t => {
+  const fn = isolatedFunction(() => {
+    setTimeout(() => {
+      throw Object.defineProperty(new Error('boom later'), 'bad', {
+        enumerable: true,
+        get () {
+          throw Object.assign(new Error('from the getter'), { count: 1n })
+        }
+      })
+    }, 10)
+    return new Promise(() => {})
   })
 
   const error = await t.throwsAsync(fn('secret-argument'))
 
   t.is(error.name, 'ChildProcessError')
-  t.true(error.message.includes('boom later'), error.message)
+  t.true(error.message.includes('BigInt'), error.message)
   t.false(error.message.includes('secret-argument'), error.message)
 })
 
