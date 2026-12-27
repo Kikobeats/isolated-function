@@ -27,34 +27,111 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
     }
   }
   const reportedPhases = () => Object.keys(phases).length ? phases : undefined
-  const respond = (isFulfilled, value, run, logs = {}) => { const {user, system} = process.cpuUsage(); send(JSON.stringify({isFulfilled, logging: logs, value, profiling: {cpu: (user + system) / 1000, memory: memory(), run, accounted, phases: reportedPhases()}})) }
+  const serializeError = ${SERIALIZE_ERROR}
+  const exit = process.exit.bind(process)
+  const disconnect = process.disconnect?.bind(process)
+  const closeChannel = () => { if (process.connected) disconnect() }
+  const { writeSync } = process.getBuiltinModule('fs')
+  /* A crash must end the process before any queued callback runs, so its
+     report cannot wait for a stream. A full pipe answers EAGAIN until the host reads. */
+  const writeAll = (fd, text) => {
+    let pending = Buffer.from(text)
+    while (pending.length > 0) {
+      try {
+        pending = pending.subarray(writeSync(fd, pending))
+      } catch (error) {
+        if (error.code !== 'EAGAIN') throw error
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1)
+      }
+    }
+  }
+  let responded = false
+  const respond = (isFulfilled, value, run, logs, write = send) => {
+    const {user, system} = process.cpuUsage()
+    const response = JSON.stringify({isFulfilled, logging: logs, value, profiling: {cpu: (user + system) / 1000, memory: memory(), run, accounted, phases: reportedPhases()}})
+    responded = true
+    write(response)
+  }
+
+  /* https://github.com/Kikobeats/null-prototype-object */
+  const logging = new (/* @__PURE__ */ (() => { let e = function(){}; return e.prototype = Object.create(null), Object.freeze(e.prototype), e })());
+  for (const method of ['log', 'info', 'debug', 'warn', 'error']) {
+    console[method] = function (...args) {
+      logging[method] === undefined ? logging[method] = [args] : logging[method].push(args)
+    }
+  }
+
+  const respondError = (error, run, write) => {
+    const attempt = (failure, logs, otherwise) => {
+      try {
+        respond(false, serializeError(failure), run, logs, write)
+      } catch (cause) {
+        otherwise(cause)
+      }
+    }
+    attempt(error, logging, () =>
+      attempt(error, {}, cause =>
+        attempt(cause, {}, () =>
+          respond(false, serializeError(new TypeError('The error cannot be converted to JSON')), run, {}, write))))
+  }
+
+  const traceOf = error => {
+    try {
+      const stack = error?.stack
+      return typeof stack === 'string' ? stack : process.getBuiltinModule('util').inspect(error)
+    } catch {
+      return 'The error cannot be printed'
+    }
+  }
+
+  let t0
+  let crashed = false
+  const reportCrash = error => {
+    if (crashed) return
+    crashed = true
+    let exitCode = 1
+    try {
+      closeChannel()
+      if (responded) {
+        writeAll(2, traceOf(error) + '\\n')
+      } else {
+        respondError(error, performance.now() - t0, response => writeAll(1, response))
+        exitCode = 0
+      }
+    } catch (cause) {
+      writeAll(2, traceOf(cause) + '\\n')
+    } finally {
+      /* An exit listener that throws stops the first call; the second skips the listeners. */
+      try { exit(exitCode) } finally { exit(exitCode) }
+    }
+  }
+  process.on('uncaughtException', reportCrash)
+  const isSnippetCrashListener = (event, listener) => event === 'uncaughtException' && listener !== reportCrash
+  process.on('newListener', (event, listener) => {
+    if (isSnippetCrashListener(event, listener)) process.off(event, reportCrash)
+  })
+  process.on('removeListener', (event, listener) => {
+    if (isSnippetCrashListener(event, listener) && process.listenerCount(event) === 0) process.on(event, reportCrash)
+  })
 
   return Promise.resolve().then(async () => {
     const args = JSON.parse(globalThis.__isolated_args)
 ${hostMethods ? hostChannel.source(hostMethods) : ''}
 
-    /* https://github.com/Kikobeats/null-prototype-object */
-    const logging = new (/* @__PURE__ */ (() => { let e = function(){}; return e.prototype = Object.create(null), Object.freeze(e.prototype), e })());
-    for (const method of ['log', 'info', 'debug', 'warn', 'error']) {
-      console[method] = function (...args) {
-        logging[method] === undefined ? logging[method] = [args] : logging[method].push(args)
-      }
-    }
-
     let value
-    let isFulfilled
-    const t0 = performance.now()
+    let failure
+    let isFulfilled = false
+    t0 = performance.now()
     try {
       value = await (${snippet.toString()})(...args)
       isFulfilled = true
     } catch (error) {
-      value = ${SERIALIZE_ERROR}(error)
-      isFulfilled = false
-    } finally {
-      ${hostMethods ? `${hostChannel.CLOSE_HOST}()` : ''}
-      if (process.connected) process.disconnect()
-      respond(isFulfilled, value, performance.now() - t0, logging)
+      failure = error
     }
+    ${hostMethods ? `${hostChannel.CLOSE_HOST}()` : ''}
+    closeChannel()
+    const run = performance.now() - t0
+    isFulfilled ? respond(true, value, run, logging) : respondError(failure, run)
   })
-  .catch(e => respond(false, ${SERIALIZE_ERROR}(e), 0))
+  .catch(error => respondError(error, 0))
 })(process.stdout.write.bind(process.stdout))`
