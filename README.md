@@ -364,6 +364,12 @@ if (!isFulfilled) {
 }
 ```
 
+A throw the function does not await, such as one in a timer or a rejected promise nobody handles, is reported the same way when it happens before the function answers. The process then exits.
+
+A throw after the function answers, or an exit with a nonzero code, rejects with a `ChildProcessError` instead, and the answer is discarded. What the process wrote to stderr is its `stderr` property and ends its message. For a throw, that is the error's stack.
+
+A function that adds its own `uncaughtException` or `unhandledRejection` listener handles those errors itself.
+
 # API
 
 ## isolatedFunction([options])

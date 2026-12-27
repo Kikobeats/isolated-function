@@ -284,6 +284,146 @@ test('an abort that is not OOM is not reported as MemoryError', async t => {
   t.not(error.name, 'MemoryError')
 })
 
+const failure = ({ isFulfilled, value }) => ({
+  isFulfilled,
+  value: { name: value.name, message: value.message }
+})
+
+test('a throw in a timer while the run is pending is the failed result', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        console.log('before')
+        setTimeout(() => {
+          throw new Error('boom later')
+        }, 10)
+      }),
+    { throwError: false }
+  )
+
+  const result = await fn()
+
+  t.deepEqual(failure(result), {
+    isFulfilled: false,
+    value: { name: 'Error', message: 'boom later' }
+  })
+  t.true(result.value instanceof Error)
+  t.deepEqual(result.logging, { log: [['before']] })
+})
+
+test('an unawaited rejection while the run is pending is the failed result', async t => {
+  const fn = isolatedFunction(
+    async () => {
+      Promise.reject(new TypeError('nobody awaits'))
+      await new Promise(resolve => setTimeout(resolve, 100))
+      return 'late'
+    },
+    { throwError: false }
+  )
+
+  t.deepEqual(failure(await fn()), {
+    isFulfilled: false,
+    value: { name: 'TypeError', message: 'nobody awaits' }
+  })
+})
+
+test('a crash while the run is pending rejects with its error by default', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        setTimeout(() => {
+          throw new RangeError('boom later')
+        }, 10)
+      })
+  )
+
+  const error = await t.throwsAsync(fn())
+
+  t.is(error.name, 'RangeError')
+  t.is(error.message, 'boom later')
+})
+
+test('a crash while a host call is open is the failed result', async t => {
+  const fn = isolatedFunction(
+    async () => {
+      setTimeout(() => {
+        throw new Error('boom later')
+      }, 10)
+      return globalThis.__isolated_host('wait', [])
+    },
+    { throwError: false, host: { wait: () => new Promise(() => {}) }, timeout: 10000 }
+  )
+
+  t.deepEqual(failure(await fn()), {
+    isFulfilled: false,
+    value: { name: 'Error', message: 'boom later' }
+  })
+})
+
+test('a crash after the result rejects with the stack in the message', async t => {
+  const fn = isolatedFunction(secret => {
+    setTimeout(() => {
+      throw new Error('boom later')
+    }, 10)
+    return secret
+  })
+
+  const error = await t.throwsAsync(fn('secret-argument'))
+
+  t.is(error.name, 'ChildProcessError')
+  t.true(error.stderr.startsWith('Error: boom later\n'), error.stderr)
+  t.true(error.message.endsWith(error.stderr), error.message)
+  t.false(error.message.includes('secret-argument'), error.message)
+})
+
+test('a nonzero exit keeps stderr in the message', async t => {
+  const fn = isolatedFunction(() => {
+    process.stderr.write('about to exit\n')
+    process.exit(1)
+  })
+
+  const error = await t.throwsAsync(fn())
+
+  t.is(error.name, 'ChildProcessError')
+  t.is(error.exitCode, 1)
+  t.is(error.stderr, 'about to exit')
+  t.true(error.message.endsWith('about to exit'), error.message)
+})
+
+test('a snippet that handles its own crashes keeps running', async t => {
+  {
+    const fn = isolatedFunction(() => {
+      process.on('uncaughtException', () => {})
+      setTimeout(() => {
+        throw new Error('ignored')
+      }, 10)
+      return new Promise(resolve => setTimeout(() => resolve('survived'), 50))
+    })
+
+    t.is((await fn()).value, 'survived')
+  }
+  {
+    const fn = isolatedFunction(async () => {
+      process.on('uncaughtException', () => {})
+      Promise.reject(new Error('ignored'))
+      await new Promise(resolve => setTimeout(resolve, 50))
+      return 'survived'
+    })
+
+    t.is((await fn()).value, 'survived')
+  }
+  {
+    const fn = isolatedFunction(async () => {
+      process.on('unhandledRejection', () => {})
+      Promise.reject(new Error('ignored'))
+      await new Promise(resolve => setTimeout(resolve, 50))
+      return 'survived'
+    })
+
+    t.is((await fn()).value, 'survived')
+  }
+})
+
 test('handle filesystem permissions', async t => {
   {
     const fn = isolatedFunction(() => {

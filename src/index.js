@@ -42,6 +42,11 @@ const createError = ({ name, message, ...props }) => {
 const isOutOfMemory = ({ signalCode, stderr }) =>
   signalCode === 'SIGTRAP' || (signalCode === 'SIGABRT' && /out of memory/i.test(stderr ?? ''))
 
+const withStderr = error => {
+  if (error.stderr) error.message += error.stderr
+  throw error
+}
+
 const [nodeMajor] = process.version.slice(1).split('.').map(Number)
 
 const PERMISSION_FLAG = nodeMajor >= 24 ? '--permission' : '--experimental-permission'
@@ -260,7 +265,7 @@ module.exports = ({ tmpdir, nodePaths, esbuild, installSsrf } = {}) => {
         if (hasHost) attachHost(subprocess, ipcHost, { memory })
         subprocess.stdin?.on('error', () => {})
         Readable.from([prelude, compiled.content]).pipe(subprocess.stdin)
-        const { stdout } = await subprocess
+        const { stdout } = await subprocess.catch(withStderr)
         const spawnMs = spawnElapsed()
         const { isFulfilled, value, profiling, logging } = JSON.parse(stdout)
         const { run, accounted = 0, phases: programPhases, ...rest } = profiling
