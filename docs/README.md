@@ -359,7 +359,9 @@ A throw the function does not await, such as one in a timer or a rejected promis
 
 A throw after the function answers, or an exit with a nonzero code, rejects with a `ChildProcessError` instead, and the answer is discarded. What the process wrote to stderr is its `stderr` property and ends its message. For a throw, that is the error's stack.
 
-A function that adds its own `uncaughtException` or `unhandledRejection` listener handles those errors itself.
+Node.js wraps a rejection whose reason is not an `Error`: the reported error has the code `ERR_UNHANDLED_REJECTION`, and its message contains the reason.
+
+A function that adds its own `uncaughtException` listener handles those errors itself. An `unhandledRejection` listener does the same for rejections only.
 
 # API
 

@@ -309,6 +309,7 @@ test('a throw in a timer while the run is pending is the failed result', async t
   })
   t.true(result.value instanceof Error)
   t.deepEqual(result.logging, { log: [['before']] })
+  t.true(result.profiling.phases.run >= 9, String(result.profiling.phases.run))
 })
 
 test('an unawaited rejection while the run is pending is the failed result', async t => {
@@ -422,6 +423,206 @@ test('a snippet that handles its own crashes keeps running', async t => {
 
     t.is((await fn()).value, 'survived')
   }
+})
+
+test('a snippet listener receives an unawaited rejection from Node', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(resolve => {
+        process.on('uncaughtException', (error, origin) => resolve([error.message, origin]))
+        Promise.reject(new Error('seen'))
+      }),
+    { timeout: 10000 }
+  )
+
+  t.deepEqual((await fn()).value, ['seen', 'unhandledRejection'])
+})
+
+test('a snippet capture callback receives an unawaited rejection', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(resolve => {
+        process.setUncaughtExceptionCaptureCallback(error => resolve(error.message))
+        Promise.reject(new Error('seen'))
+      }),
+    { timeout: 10000 }
+  )
+
+  t.is((await fn()).value, 'seen')
+})
+
+test('a snippet listener that removes itself still handles its crash', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(resolve => {
+        process.prependOnceListener('uncaughtException', () =>
+          setTimeout(() => resolve('survived'), 20)
+        )
+        setTimeout(() => {
+          throw new Error('ignored')
+        }, 10)
+      }),
+    { timeout: 10000 }
+  )
+
+  t.is((await fn()).value, 'survived')
+})
+
+test('an unhandledRejection listener leaves a throw to be reported', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        process.on('unhandledRejection', () => {})
+        setTimeout(() => {
+          throw new Error('boom later')
+        }, 10)
+      }),
+    { throwError: false, timeout: 10000 }
+  )
+
+  t.deepEqual(failure(await fn()), {
+    isFulfilled: false,
+    value: { name: 'Error', message: 'boom later' }
+  })
+})
+
+test('an unawaited rejection without an Error keeps its reason', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        Promise.reject('the reason') // eslint-disable-line prefer-promise-reject-errors
+      }),
+    { throwError: false, timeout: 10000 }
+  )
+
+  const { isFulfilled, value } = await fn()
+
+  t.false(isFulfilled)
+  t.is(value.code, 'ERR_UNHANDLED_REJECTION')
+  t.true(value.message.includes('the reason'), value.message)
+})
+
+test('the first crash is reported when another follows before it is flushed', async t => {
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        console.log('x'.repeat(5e6))
+        for (const name of ['first', 'second']) {
+          setTimeout(() => {
+            throw new Error(name)
+          }, 10)
+        }
+      }),
+    { throwError: false, timeout: 10000 }
+  )
+
+  t.deepEqual(failure(await fn()), {
+    isFulfilled: false,
+    value: { name: 'Error', message: 'first' }
+  })
+})
+
+const UNSERIALIZABLE = {
+  'a returned value': () => 1n,
+  'a logged value': () => {
+    console.log(1n)
+  },
+  'a property of a thrown error': () => {
+    throw Object.assign(new Error('boom'), { count: 1n })
+  },
+  'a value logged before a crash': () =>
+    new Promise(() => {
+      console.log(1n)
+      setTimeout(() => {
+        throw new Error('boom later')
+      }, 10)
+    }),
+  'a property of a crash error': () =>
+    new Promise(() => {
+      setTimeout(() => {
+        throw Object.assign(new Error('boom later'), { count: 1n })
+      }, 10)
+    })
+}
+
+for (const [name, snippet] of Object.entries(UNSERIALIZABLE)) {
+  test(`${name} that JSON cannot carry is a failed result`, async t => {
+    const fn = isolatedFunction(snippet, { throwError: false, timeout: 10000 })
+
+    const { isFulfilled, value } = await fn()
+
+    t.false(isFulfilled)
+    t.is(value.name, 'TypeError')
+    t.regex(value.message, /BigInt/)
+  })
+}
+
+test('an error with a throwing getter is reported awaited or not', async t => {
+  const awaited = () => {
+    throw Object.defineProperty(new Error('boom'), 'bad', {
+      enumerable: true,
+      get () {
+        throw new Error('from the getter')
+      }
+    })
+  }
+  const unawaited = () =>
+    new Promise(() => {
+      setTimeout(() => {
+        throw Object.defineProperty(new Error('boom'), 'bad', {
+          enumerable: true,
+          get () {
+            throw new Error('from the getter')
+          }
+        })
+      }, 10)
+    })
+
+  for (const snippet of [awaited, unawaited]) {
+    const fn = isolatedFunction(snippet, { throwError: false, timeout: 10000 })
+    t.deepEqual(failure(await fn()), {
+      isFulfilled: false,
+      value: { name: 'Error', message: 'from the getter' }
+    })
+  }
+})
+
+test('a thrown value without a stack after the result is printed', async t => {
+  const fn = isolatedFunction(() => {
+    setTimeout(() => {
+      throw Object.assign(Object.create(null), { status: 500 })
+    }, 10)
+  })
+
+  const error = await t.throwsAsync(fn())
+
+  t.is(error.exitCode, 1)
+  t.true(error.stderr.includes('status: 500'), error.stderr)
+})
+
+test('a crash printed by Node does not carry the arguments', async t => {
+  const fn = isolatedFunction(secret => {
+    process.removeAllListeners('uncaughtException')
+    setTimeout(() => {
+      throw new Error('boom later')
+    }, 10)
+    return secret
+  })
+
+  const error = await t.throwsAsync(fn('secret-argument'))
+
+  t.is(error.name, 'ChildProcessError')
+  t.true(error.message.includes('boom later'), error.message)
+  t.false(error.message.includes('secret-argument'), error.message)
+})
+
+test('a spawn failure without stderr keeps its message', async t => {
+  const fn = isolatedFunction(() => 1, { execPath: '/nonexistent/node' })
+
+  const error = await t.throwsAsync(fn())
+
+  t.is(error.code, 'ENOENT')
+  t.is(error.message, 'spawn /nonexistent/node ENOENT')
 })
 
 test('handle filesystem permissions', async t => {

@@ -29,14 +29,14 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
   const reportedPhases = () => Object.keys(phases).length ? phases : undefined
   const serializeError = ${SERIALIZE_ERROR}
   const exit = process.exit.bind(process)
-  const listenerCount = process.listenerCount.bind(process)
   const writeStderr = process.stderr.write.bind(process.stderr)
   let responded = false
   const respond = (isFulfilled, value, run, logs = {}, done) => {
     if (responded) return
-    responded = true
     const {user, system} = process.cpuUsage()
-    send(JSON.stringify({isFulfilled, logging: logs, value, profiling: {cpu: (user + system) / 1000, memory: memory(), run, accounted, phases: reportedPhases()}}), done)
+    const response = JSON.stringify({isFulfilled, logging: logs, value, profiling: {cpu: (user + system) / 1000, memory: memory(), run, accounted, phases: reportedPhases()}})
+    responded = true
+    send(response, done)
   }
 
   /* https://github.com/Kikobeats/null-prototype-object */
@@ -47,33 +47,46 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
     }
   }
 
-  let t0
-  const reportCrash = event => error => {
-    if (listenerCount(event) > 1 || listenerCount('uncaughtException') > 1) return
-    if (responded) return writeStderr(String(error?.stack ?? error) + '\\n', () => exit(1))
-    respond(false, serializeError(error), t0 === undefined ? 0 : performance.now() - t0, logging, () => exit(0))
+  const respondError = (error, run, done) => {
+    try {
+      respond(false, serializeError(error), run, logging, done)
+    } catch (unserializable) {
+      respond(false, serializeError(unserializable), 0, {}, done)
+    }
   }
-  process.on('uncaughtException', reportCrash('uncaughtException'))
-  process.on('unhandledRejection', reportCrash('unhandledRejection'))
+
+  let t0
+  let crashed = false
+  const reportCrash = error => {
+    if (crashed) return
+    crashed = true
+    if (!responded) return respondError(error, performance.now() - t0, () => exit(0))
+    const trace = typeof error?.stack === 'string' ? error.stack : process.getBuiltinModule('util').inspect(error)
+    writeStderr(trace + '\\n', () => exit(1))
+  }
+  process.on('uncaughtException', reportCrash)
+  process.on('newListener', event => {
+    if (event === 'uncaughtException') process.off('uncaughtException', reportCrash)
+  })
 
   return Promise.resolve().then(async () => {
     const args = JSON.parse(globalThis.__isolated_args)
 ${hostMethods ? hostChannel.source(hostMethods) : ''}
 
     let value
-    let isFulfilled
+    let failure
+    let isFulfilled = false
     t0 = performance.now()
     try {
       value = await (${snippet.toString()})(...args)
       isFulfilled = true
     } catch (error) {
-      value = serializeError(error)
-      isFulfilled = false
-    } finally {
-      ${hostMethods ? `${hostChannel.CLOSE_HOST}()` : ''}
-      if (process.connected) process.disconnect()
-      respond(isFulfilled, value, performance.now() - t0, logging)
+      failure = error
     }
+    ${hostMethods ? `${hostChannel.CLOSE_HOST}()` : ''}
+    if (process.connected) process.disconnect()
+    const run = performance.now() - t0
+    isFulfilled ? respond(true, value, run, logging) : respondError(failure, run)
   })
   .catch(e => respond(false, serializeError(e), 0))
 })(process.stdout.write.bind(process.stdout))`

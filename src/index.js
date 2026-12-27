@@ -249,7 +249,7 @@ module.exports = ({ tmpdir, nodePaths, esbuild, installSsrf } = {}) => {
         const ipcHost = dial ? { ...host, [SSRF_METHOD]: dial.answer } : host
         const prelude = `${dial ? dial.prelude : ''}globalThis.__isolated_args=${JSON.stringify(
           JSON.stringify(args)
-        )};`
+        )};\n`
 
         const spawnElapsed = timeSpan()
         const subprocess = spawn({
