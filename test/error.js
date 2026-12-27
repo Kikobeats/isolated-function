@@ -999,6 +999,53 @@ test('a crash in an exit listener does not replace the reported one', async t =>
   t.is((await fn()).value.message, 'boom later')
 })
 
+test('serializing a crash starts no host call', async t => {
+  let calls = 0
+  const fn = isolatedFunction(
+    () =>
+      new Promise(() => {
+        setTimeout(() => {
+          throw Object.defineProperty(new Error('boom later'), 'late', {
+            enumerable: true,
+            get () {
+              globalThis.__isolated_host('late', [])
+              return 'read'
+            }
+          })
+        }, 10)
+      }),
+    { throwError: false, host: { late: () => ++calls }, timeout: 5000 }
+  )
+
+  const { value } = await fn()
+
+  t.is(value.message, 'boom later')
+  t.is(value.late, 'read')
+  t.is(calls, 0)
+})
+
+test('replacing disconnect cannot break a successful run', async t => {
+  const throwing = () => {
+    process.disconnect = () => {
+      throw new Error('from disconnect')
+    }
+    return 'answer'
+  }
+  const ignoring = () => {
+    process.disconnect = () => {}
+    return 'answer'
+  }
+
+  for (const snippet of [throwing, ignoring]) {
+    const fn = isolatedFunction(snippet, {
+      allow: { permissions: nodeMajor >= 25 ? ['net'] : [] },
+      ssrf: () => true,
+      timeout: 5000
+    })
+    t.is((await fn()).value, 'answer')
+  }
+})
+
 test('a reported crash ends a process that still has work', async t => {
   const fn = isolatedFunction(
     () =>

@@ -29,6 +29,8 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
   const reportedPhases = () => Object.keys(phases).length ? phases : undefined
   const serializeError = ${SERIALIZE_ERROR}
   const exit = process.exit.bind(process)
+  const disconnect = process.disconnect?.bind(process)
+  const closeChannel = () => { if (process.connected) disconnect() }
   const { writeSync } = process.getBuiltinModule('fs')
   /* A crash must end the process before any queued callback runs, so its
      report cannot wait for a stream. A full pipe answers EAGAIN until the host reads. */
@@ -84,6 +86,7 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
 
   let t0
   const reportCrash = error => {
+    closeChannel()
     const exitCode = responded ? 1 : 0
     if (responded) writeAll(2, traceOf(error) + '\\n')
     else respondError(error, performance.now() - t0, response => writeAll(1, response))
@@ -114,7 +117,7 @@ ${hostMethods ? hostChannel.source(hostMethods) : ''}
       failure = error
     }
     ${hostMethods ? `${hostChannel.CLOSE_HOST}()` : ''}
-    if (process.connected) process.disconnect()
+    closeChannel()
     const run = performance.now() - t0
     isFulfilled ? respond(true, value, run, logging) : respondError(failure, run)
   })
