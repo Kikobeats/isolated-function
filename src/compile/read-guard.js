@@ -184,7 +184,8 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   let live = options
 
   const nodePaths = () => (live.nodePaths ?? []).map(dir => path.resolve(base, dir))
-  const readable = once(() => [...install, ...prefixesOf(nodePaths())])
+  const nodePathPrefixes = once(() => prefixesOf(nodePaths()))
+  const readable = once(() => [...install, ...nodePathPrefixes()])
   const isInstalled = file => startsWithAny(file, install)
   const isReadable = file => startsWithAny(file, readable())
 
@@ -206,7 +207,12 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   })
 
   const isPackageFile = file => startsWithAny(file, packageDirs)
-  const isCallerSource = file => callerFiles.has(file) && !isPackageFile(file)
+  const isCallerSource = file =>
+    file !== undefined &&
+    !isPackageFile(file) &&
+    (callerFiles.has(file) ||
+      isWithin(file, configuredRoots()) ||
+      startsWithAny(file, nodePathPrefixes()))
 
   const isAllowed = file =>
     isReadable(file) || callerFiles.has(file) || isWithin(file, configuredRoots())

@@ -2650,3 +2650,30 @@ test('a package loading the caller tsconfig cannot quote it', async t => {
   t.regex(error.message, OUTSIDE)
   assertNoSecret(t, error)
 })
+
+for (const [title, optionsOf, specifier] of [
+  ['aliased as a file', cwd => ({ esbuild: { alias: { shim: `${cwd}/own/shim.js` } } }), 'shim'],
+  [
+    'under an aliased directory',
+    cwd => ({ esbuild: { alias: { own: `${cwd}/own` } } }),
+    'own/shim'
+  ],
+  ['under a nodePaths directory', cwd => ({ nodePaths: [`${cwd}/own`] }), 'shim']
+]) {
+  test(`a file ${title} in the working directory keeps its outside imports`, async t => {
+    const cwd = freshDir(t)
+    mkdirSync(path.join(cwd, 'own'))
+    writeFileSync(
+      path.join(cwd, 'own', 'shim.js'),
+      outsideHelper(t).replace('export const injected =', 'module.exports =')
+    )
+
+    const { outputFiles } = await build({
+      content: requiring(specifier),
+      cwd,
+      ...optionsOf(cwd)
+    })
+
+    t.true(outputFiles[0].text.includes('outside-helper'))
+  })
+}
