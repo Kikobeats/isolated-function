@@ -138,12 +138,19 @@ const findPackageDir = (from, name) => {
   return findPackageDir(parent, name)
 }
 
-const regularFiles = dir => {
+const PLAIN_FILE_NAME = /^[\w.-]*\w$/
+
+const foldedName = name => name.normalize('NFC').toLowerCase()
+
+const listDirectory = dir => {
   try {
     const entries = readdirSync(dir, { withFileTypes: true })
-    return new Set(entries.filter(entry => entry.isFile()).map(entry => entry.name))
+    return {
+      files: new Set(entries.filter(entry => entry.isFile()).map(entry => entry.name)),
+      names: new Set(entries.map(entry => foldedName(entry.name)))
+    }
   } catch {
-    return new Set()
+    return { files: new Set(), names: new Set() }
   }
 }
 
@@ -154,9 +161,10 @@ const createRealpathOfFile = () => {
     const name = path.basename(file)
     let directory = directories.get(dir)
     if (!directory) {
-      directory = { real: realpathOf(dir), files: regularFiles(dir) }
+      directory = { real: realpathOf(dir), ...listDirectory(dir) }
       directories.set(dir, directory)
     }
+    if (!directory.names.has(foldedName(name))) return undefined
     return directory.files.has(name) ? path.join(directory.real, name) : realpathOf(file)
   }
 }
@@ -165,6 +173,14 @@ const labelledPaths = label => [
   label,
   ...Array.from(label.matchAll(LABEL_SUFFIX), ({ index }) => label.slice(0, index))
 ]
+
+const memoizeByKey = compute => {
+  const results = new Map()
+  return key => {
+    if (!results.has(key)) results.set(key, compute(key))
+    return results.get(key)
+  }
+}
 
 const linkedPackages = dir => {
   try {
@@ -203,16 +219,25 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const aliasedPath = target => {
     if (isPathSpecifier(target)) return aliasFile(path.resolve(base, target))
     const name = packageName(target)
-    const dir = findPackageDir(base, name)
-    const file = aliasFile(path.join(dir, target.slice(name.length)))
-    return existsSync(file) ? file : dir
+    return aliasFile(path.join(findPackageDir(base, name), target.slice(name.length)))
+  }
+
+  const exportedRoots = new Set()
+
+  const trustExportedSubpath = async (build, target) => {
+    const name = packageName(target)
+    const packageDir = realpathOfTarget(findPackageDir(base, name))
+    for (const kind of ['require-call', 'import-statement']) {
+      const { path: file, errors } = await build.resolve(target, { kind, resolveDir: base })
+      if (errors.length === 0 && file.startsWith(asPrefix(packageDir))) exportedRoots.add(file)
+    }
   }
 
   const configuredRoots = once(() => {
     const aliased = Object.values(live.alias ?? {}).map(target =>
       realpathOfTarget(aliasedPath(target))
     )
-    return new Set([...aliased, ...nodePaths().flatMap(linkedPackages)])
+    return new Set([...aliased, ...exportedRoots, ...nodePaths().flatMap(linkedPackages)])
   })
 
   const isPackageFile = file => startsWithAny(file, packageDirs)
@@ -248,6 +273,15 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     const { target = specifier, from = importerDir } = aliasedTarget(specifier)
     return isInstalled(
       isPathSpecifier(target) ? path.resolve(from, target) : packageDirOf(from, packageName(target))
+    )
+  }
+
+  const isUnplaced = (specifier, importerDir) => {
+    const { target = specifier, from = importerDir } = aliasedTarget(specifier)
+    return (
+      isInstalled(asPrefix(importerDir)) &&
+      !isPathSpecifier(target) &&
+      !existsSync(packageDirOf(from, packageName(target)))
     )
   }
 
@@ -312,9 +346,14 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   }
 
   const refuseOutsideSourceMap = (source, dir) => {
+    const listing = once(() => listDirectory(dir))
+    const namesNothing = url =>
+      url.length <= LONGEST_SOURCE_MAP_PATH &&
+      PLAIN_FILE_NAME.test(url) &&
+      !listing().names.has(foldedName(url))
     for (const [, opener, run] of source.matchAll(SOURCE_MAP_COMMENT)) {
       const url = opener === '*' ? run.split('*/', 1)[0] : run
-      if (isOutsideSourceMap(url, dir)) return refuseImport()
+      if (!namesNothing(url) && isOutsideSourceMap(url, dir)) return refuseImport()
     }
   }
 
@@ -325,11 +364,15 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
       build.onStart(async () => {
         for (const specifier of live.inject ?? []) {
-          const resolved = await build.resolve(entryPointSpecifier(specifier), {
+          const entryPoint = entryPointSpecifier(specifier)
+          const resolved = await build.resolve(entryPoint, {
             kind: 'entry-point',
             resolveDir: base
           })
-          trust(resolved)
+          if (!entersInstall(entryPoint, base) || isInstalled(resolved.path)) trust(resolved)
+        }
+        for (const target of Object.values(live.alias ?? {})) {
+          await trustExportedSubpath(build, target)
         }
       })
 
@@ -360,7 +403,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
         if (!isAllowed(file)) outsideLoads.add(path.relative(base, file).split(path.sep).join('/'))
         if (!isInstalled(file)) return
         if (goesThroughMiscasedNodeModules(file) || archiveOf(file)) return refuseImport()
-        if (callerFiles.has(file)) return
+        if (isCallerSource(file) || (callerFiles.has(file) && !isFile(file))) return
         return checkSourceMaps(() => readFileSync(file, 'utf8'), path.dirname(file))
       })
     }
@@ -368,7 +411,9 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const isVirtualLabel = label =>
     SYNTHETIC_INPUT.test(label) &&
-    !labelledPaths(label).some(spelling => outsideLoads.has(spelling))
+    !labelledPaths(label).some(
+      spelling => outsideLoads.has(spelling) || isFile(path.resolve(base, spelling))
+    )
 
   const isOutsideFile = (label, realpathOfFile) => {
     const files = labelledPaths(label).map(spelling => path.resolve(base, spelling))
@@ -441,10 +486,10 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
           })
         const edges = imports
           .filter(({ external }) => !external)
-          .map(({ path: target, original = target }) => ({
-            target,
-            isHost: isHost && (SYNTHETIC_INPUT.test(label) || !entersInstall(original, dir))
-          }))
+          .map(({ path: target, original = target }) => {
+            const leadsIn = () => entersInstall(original, dir) || isUnplaced(original, dir)
+            return { target, isHost: isHost && (SYNTHETIC_INPUT.test(label) || !leadsIn()) }
+          })
         return { label, isEntry, isHost, globDirs, edges }
       }
 
@@ -455,8 +500,9 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     const hostImported = new Set(edges.filter(edge => edge.isHost).map(edge => edge.target))
     const hostGlobDirs = inputs.filter(input => input.isHost).flatMap(input => input.globDirs)
 
-    const isOutsideTarget = target =>
-      !isVirtualLabel(target) && isOutsideFile(target, realpathOfFile)
+    const isOutsideTarget = memoizeByKey(
+      target => !isVirtualLabel(target) && isOutsideFile(target, realpathOfFile)
+    )
 
     const isHostsOwn = label =>
       hostImported.has(label) ||
@@ -469,7 +515,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
       edges.some(edge => !edge.isHost && isOutsideTarget(edge.target)) ||
       inputs.some(globsOutside) ||
       inputs.some(({ label }) => isOutsideTarget(label) && !isHostsOwn(label))
-    if (outside) throw failure()
+    if (outside || (result.warnings ?? []).some(quotesHostFile)) throw failure()
     return result
   }
 

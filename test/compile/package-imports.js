@@ -122,6 +122,13 @@ const installed = (t, name, index) => {
   return { cwd, dir }
 }
 
+const CPU_BUDGET_MICROSECONDS = 5e6
+
+const assertCpuBudget = (t, before) => {
+  const { user, system } = process.cpuUsage(before)
+  t.true(user + system < CPU_BUDGET_MICROSECONDS, `used ${(user + system) / 1e6}s of CPU`)
+}
+
 const buildRequiring = (cwd, name, esbuild) =>
   build({ content: `module.exports = () => require('${name}')`, cwd, esbuild })
 
@@ -2757,11 +2764,11 @@ test('a long inline source map is still accepted', async t => {
 test.serial('many adjacent source map comments are scanned once each', async t => {
   const comments = '/*#sourceMappingURL=data:application/json;base64,e30=*/'.repeat(20000)
   const { cwd } = installed(t, 'many-maps', mapped(comments))
-  const startedAt = Date.now()
+  const before = process.cpuUsage()
 
   await buildRequiring(cwd, 'many-maps', { sourcemap: 'inline' })
 
-  t.true(Date.now() - startedAt < 8000)
+  assertCpuBudget(t, before)
 })
 
 test('a broken host file named like a virtual module is not quoted', async t => {
@@ -2795,4 +2802,194 @@ test('an alias to an exported subpath with no file of that name still builds', a
   })
 
   t.true(outputFiles[0].text.includes('exported-feature'))
+})
+
+const throughSubMain = (t, name) => {
+  const host = plantSecret(t)
+  const { cwd, dir } = installed(t, name, 'module.exports = 1')
+  const sub = path.join(dir, 'sub')
+  mkdirSync(sub)
+  writeFileSync(
+    path.join(sub, 'package.json'),
+    JSON.stringify({ main: path.relative(sub, path.join(host, 'secret.json')) })
+  )
+  return { host, cwd, dir }
+}
+
+test('a caller file in the working directory cannot reach a host file through a # import', async t => {
+  const { cwd } = throughSubMain(t, 'hashed')
+  writeFileSync(
+    path.join(cwd, 'package.json'),
+    JSON.stringify({ imports: { '#dep': 'hashed/sub' } })
+  )
+  writeFileSync(path.join(cwd, 'shim.js'), 'export const injected = require("#dep")')
+
+  const error = await t.throwsAsync(
+    build({
+      content: 'module.exports = injected',
+      cwd,
+      esbuild: { inject: [path.join(cwd, 'shim.js')] }
+    })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('an injected installed package cannot point outside through its main', async t => {
+  const host = plantSecret(t)
+  const { cwd, dir } = installed(t, 'injected-out', 'module.exports = 1')
+  writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ main: path.relative(dir, path.join(host, 'secret.json')) })
+  )
+
+  const error = await t.throwsAsync(
+    build({
+      content: 'module.exports = 1',
+      cwd,
+      esbuild: { inject: ['injected-out'], absWorkingDir: cwd }
+    })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('an injected installed package has its source map checked', async t => {
+  const host = plantSecret(t)
+  writeFileSync(path.join(host, 'host.map'), HOST_MAP)
+  const { cwd, dir } = installed(t, 'injected-map', 'module.exports = 1')
+  const map = path.relative(dir, path.join(host, 'host.map'))
+  writeFileSync(path.join(dir, 'index.js'), `module.exports = 1\n//# sourceMappingURL=${map}`)
+
+  await t.throwsAsync(
+    build({
+      content: 'module.exports = 1',
+      cwd,
+      esbuild: { inject: ['injected-map'], absWorkingDir: cwd, sourcemap: 'inline' }
+    }),
+    { message: OUTSIDE }
+  )
+})
+
+test.serial('many suffixed imports do not stall the build', async t => {
+  const specifier = `./a.js?${'#'.repeat(240)}`
+  const { cwd, dir } = installed(t, 'suffixed', `${requiring(specifier)}\n`.repeat(2000))
+  writeFileSync(path.join(dir, 'a.js'), '')
+  const before = process.cpuUsage()
+
+  await buildRequiring(cwd, 'suffixed')
+
+  assertCpuBudget(t, before)
+})
+
+test.serial('many source map comments naming no file do not stall the build', async t => {
+  const comments = Array.from({ length: 100000 }, (_, i) => `/*#sourceMappingURL=a${i}*/`)
+  const { cwd } = installed(t, 'named-maps', mapped(comments.join('')))
+  const before = process.cpuUsage()
+
+  await buildRequiring(cwd, 'named-maps', { sourcemap: 'inline' })
+
+  assertCpuBudget(t, before)
+})
+
+test('an alias to an exported subpath does not expose the rest of that package', async t => {
+  const app = freshDir(t)
+  const host = path.join(app, 'node_modules', 'exports-only')
+  writePackage(host, 'exports-only', 'module.exports = 1', {
+    exports: { './feature': './lib/feature.js' }
+  })
+  mkdirSync(path.join(host, 'lib'))
+  writeFileSync(path.join(host, 'lib', 'feature.js'), 'module.exports = 1')
+  writeFileSync(path.join(host, 'private.json'), JSON.stringify(SECRET))
+  const { cwd, dir } = installed(t, 'neighbour', requiring('./inner'))
+  mkdirSync(path.join(dir, 'inner'))
+  writeFileSync(
+    path.join(dir, 'inner', 'package.json'),
+    JSON.stringify({
+      main: path.relative(path.join(dir, 'inner'), path.join(host, 'private.json'))
+    })
+  )
+
+  await t.throwsAsync(
+    build({
+      content: "module.exports = [require('shim'), require('neighbour')]",
+      cwd,
+      esbuild: { absWorkingDir: app, alias: { shim: 'exports-only/feature' } }
+    }),
+    { message: OUTSIDE }
+  )
+})
+
+test('a successful build does not warn about a host file', async t => {
+  const host = freshDir(t)
+  writeFileSync(path.join(host, 'package.json'), JSON.stringify({ type: SECRET }))
+  const { cwd, dir } = installed(t, 'warns', 'module.exports = 1')
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ main: path.relative(dir, host) }))
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'warns'))
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('a broken host manifest under a virtual looking name is not quoted', async t => {
+  const host = freshDir(t)
+  mkdirSync(path.join(host, 'private:x'))
+  writeFileSync(path.join(host, 'private:x', 'package.json'), `{"${SECRET}" nope}`)
+  const { cwd, dir } = installed(t, 'manifest-label', 'module.exports = 1')
+  writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ main: path.relative(dir, path.join(host, 'private:x')) })
+  )
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'manifest-label', { absWorkingDir: host }))
+
+  assertNoSecret(t, error)
+})
+
+test('an aliased subpath whose main leaves its package is not trusted', async t => {
+  const app = freshDir(t)
+  writeFileSync(path.join(app, 'secret.json'), JSON.stringify(SECRET))
+  const host = path.join(app, 'node_modules', 'leaving')
+  writePackage(host, 'leaving', 'module.exports = 1')
+  mkdirSync(path.join(host, 'sub'))
+  writeFileSync(
+    path.join(host, 'sub', 'package.json'),
+    JSON.stringify({ main: '../../../secret.json' })
+  )
+
+  const error = await t.throwsAsync(
+    build({
+      content: requiring('shim'),
+      cwd: freshDir(t),
+      esbuild: { absWorkingDir: app, alias: { shim: 'leaving/sub' } }
+    })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test.serial('many distinct suffixed imports do not stall the build', async t => {
+  const imports = Array.from({ length: 1000 }, (_, i) => requiring(`./a.js?${'#'.repeat(240)}${i}`))
+  const { cwd, dir } = installed(t, 'distinct', imports.join('\n'))
+  writeFileSync(path.join(dir, 'a.js'), '')
+  const before = process.cpuUsage()
+
+  await buildRequiring(cwd, 'distinct')
+
+  assertCpuBudget(t, before)
+})
+
+caseInsensitiveTest('a source map named in another case is still checked', async t => {
+  const host = plantSecret(t)
+  writeFileSync(path.join(host, 'host.map'), HOST_MAP)
+  const { cwd, dir } = installed(t, 'cased-map', mapped('//# sourceMappingURL=other.map'))
+  symlinkSync(path.join(host, 'host.map'), path.join(dir, 'OTHER.map'))
+
+  await t.throwsAsync(buildRequiring(cwd, 'cased-map', { sourcemap: 'inline' }), {
+    message: OUTSIDE
+  })
 })
