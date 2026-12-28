@@ -2677,3 +2677,120 @@ for (const [title, optionsOf, specifier] of [
     t.true(outputFiles[0].text.includes('outside-helper'))
   })
 }
+
+for (const [name, specifier] of [
+  ['private:secret.json', 'labelled'],
+  ['<secret>.json', 'labelled'],
+  ['(disabled)secret.json', 'labelled'],
+  ['private:secret.json', 'labelled/inner?raw']
+]) {
+  test(`a host file named ${name} is not read through the main of ${specifier}`, async t => {
+    const host = plantSecret(t)
+    writeFileSync(path.join(host, name), JSON.stringify(SECRET))
+    const { cwd, dir } = installed(t, 'labelled', 'module.exports = 1')
+    for (const from of [dir, path.join(dir, 'inner')]) {
+      mkdirSync(from, { recursive: true })
+      writeFileSync(
+        path.join(from, 'package.json'),
+        JSON.stringify({ main: path.relative(from, path.join(host, name)) })
+      )
+    }
+
+    const error = await t.throwsAsync(
+      build({ content: requiring(specifier), cwd, esbuild: { absWorkingDir: host } })
+    )
+
+    t.regex(error.message, OUTSIDE)
+    assertNoSecret(t, error)
+  })
+}
+
+test('an alias to a package file does not expose the rest of that package', async t => {
+  const app = freshDir(t)
+  const host = path.join(app, 'node_modules', 'host-pkg')
+  writePackage(host, 'host-pkg', 'module.exports = 1')
+  writeFileSync(path.join(host, 'public.js'), 'module.exports = 1')
+  writeFileSync(path.join(host, 'private.json'), JSON.stringify(SECRET))
+  const { cwd, dir } = installed(t, 'reacher', "module.exports = require('./inner')")
+  mkdirSync(path.join(dir, 'inner'))
+  writeFileSync(
+    path.join(dir, 'inner', 'package.json'),
+    JSON.stringify({
+      main: path.relative(path.join(dir, 'inner'), path.join(host, 'private.json'))
+    })
+  )
+  await t.throwsAsync(
+    build({
+      content: "module.exports = [require('shim'), require('reacher')]",
+      cwd,
+      esbuild: { absWorkingDir: app, alias: { shim: 'host-pkg/public.js' } }
+    }),
+    { message: OUTSIDE }
+  )
+})
+
+const mapped = comment => `module.exports = 1\n${comment}`
+
+test('a source map path too long to be a file is refused', async t => {
+  const { cwd } = installed(t, 'long-map', mapped(`//# sourceMappingURL=${'a'.repeat(4097)}`))
+
+  await t.throwsAsync(buildRequiring(cwd, 'long-map', { sourcemap: 'inline' }), {
+    message: OUTSIDE
+  })
+})
+
+test('a long inline source map is still accepted', async t => {
+  const map = Buffer.from(
+    JSON.stringify({ version: 3, sources: [], mappings: '', x: 'a'.repeat(9000) })
+  ).toString('base64')
+  const { cwd } = installed(
+    t,
+    'inline-map',
+    mapped(`//# sourceMappingURL=data:application/json;base64,${map}`)
+  )
+
+  await t.notThrowsAsync(buildRequiring(cwd, 'inline-map', { sourcemap: 'inline' }))
+})
+
+test.serial('many adjacent source map comments are scanned once each', async t => {
+  const comments = '/*#sourceMappingURL=data:application/json;base64,e30=*/'.repeat(20000)
+  const { cwd } = installed(t, 'many-maps', mapped(comments))
+  const startedAt = Date.now()
+
+  await buildRequiring(cwd, 'many-maps', { sourcemap: 'inline' })
+
+  t.true(Date.now() - startedAt < 8000)
+})
+
+test('a broken host file named like a virtual module is not quoted', async t => {
+  const host = plantSecret(t)
+  writeFileSync(path.join(host, 'private:secret.json'), `{"${SECRET}" nope}`)
+  const { cwd, dir } = installed(t, 'broken-label', 'module.exports = 1')
+  writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ main: path.relative(dir, path.join(host, 'private:secret.json')) })
+  )
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'broken-label', { absWorkingDir: host }))
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('an alias to an exported subpath with no file of that name still builds', async t => {
+  const app = freshDir(t)
+  const host = path.join(app, 'node_modules', 'exporting')
+  writePackage(host, 'exporting', 'module.exports = 1', {
+    exports: { './feature': './lib/feature.js' }
+  })
+  mkdirSync(path.join(host, 'lib'))
+  writeFileSync(path.join(host, 'lib', 'feature.js'), "module.exports = 'exported-feature'")
+
+  const { outputFiles } = await build({
+    content: requiring('shim'),
+    cwd: freshDir(t),
+    esbuild: { absWorkingDir: app, alias: { shim: 'exporting/feature' } }
+  })
+
+  t.true(outputFiles[0].text.includes('exported-feature'))
+})

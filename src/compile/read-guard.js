@@ -7,7 +7,12 @@ const { isBuiltinModule } = require('./detect-dependencies')
 
 const OUTSIDE = 'resolves outside the install directory'
 
-const SOURCE_MAP_COMMENT = /\/([/*])[#@][ \t]*sourceMappingURL=(?=([^ \t\n\v\f\r]+))/g
+const LONGEST_SOURCE_MAP_PATH = 4096
+
+const SOURCE_MAP_COMMENT = new RegExp(
+  `/([/*])[#@][ \\t]*sourceMappingURL=(?=([^ \\t\\n\\v\\f\\r]{1,${LONGEST_SOURCE_MAP_PATH + 1}}))`,
+  'g'
+)
 
 const PLAIN_RELATIVE_PATH = /^(?:[\w.@+~!(),-]+\/)*[\w.@+~!(),-]+(?:\?[\w.=&-]*)?$/
 
@@ -195,13 +200,17 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     return candidates.find(existsSync) ?? file
   }
 
+  const aliasedPath = target => {
+    if (isPathSpecifier(target)) return aliasFile(path.resolve(base, target))
+    const name = packageName(target)
+    const dir = findPackageDir(base, name)
+    const file = aliasFile(path.join(dir, target.slice(name.length)))
+    return existsSync(file) ? file : dir
+  }
+
   const configuredRoots = once(() => {
     const aliased = Object.values(live.alias ?? {}).map(target =>
-      realpathOfTarget(
-        isPathSpecifier(target)
-          ? aliasFile(path.resolve(base, target))
-          : findPackageDir(base, packageName(target))
-      )
+      realpathOfTarget(aliasedPath(target))
     )
     return new Set([...aliased, ...nodePaths().flatMap(linkedPackages)])
   })
@@ -293,6 +302,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const isOutsideSourceMap = (url, dir) => {
     if (REMOTE_OR_INLINE_URL.test(url)) return false
+    if (url.length > LONGEST_SOURCE_MAP_PATH) return true
     const decoded = percentDecoded(url)
     if (decoded === undefined || VIRTUAL_SEGMENT.test(decoded)) return true
     if (HAS_SEPARATOR_OR_SCHEME.test(decoded) && !PLAIN_RELATIVE_PATH.test(decoded)) return true
@@ -303,7 +313,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const refuseOutsideSourceMap = (source, dir) => {
     for (const [, opener, run] of source.matchAll(SOURCE_MAP_COMMENT)) {
-      const url = opener === '*' ? run.split('*/')[0] : run
+      const url = opener === '*' ? run.split('*/', 1)[0] : run
       if (isOutsideSourceMap(url, dir)) return refuseImport()
     }
   }
@@ -356,6 +366,10 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     }
   }
 
+  const isVirtualLabel = label =>
+    SYNTHETIC_INPUT.test(label) &&
+    !labelledPaths(label).some(spelling => outsideLoads.has(spelling))
+
   const isOutsideFile = (label, realpathOfFile) => {
     const files = labelledPaths(label).map(spelling => path.resolve(base, spelling))
     if (files.some(file => VIRTUAL_SEGMENT.test(file))) return true
@@ -381,7 +395,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const quotesHostFile = ({ location, notes = [] }) =>
     [location, ...notes.map(note => note.location)].some(quoted => {
-      if (!quoted || SYNTHETIC_INPUT.test(quoted.file)) return false
+      if (!quoted || isVirtualLabel(quoted.file)) return false
       const isCallerConfig = isTsconfig(quoted.file) && !outsideLoads.has(quoted.file)
       return !isCallerConfig && isOutsideFile(quoted.file, realpathOf)
     })
@@ -442,7 +456,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     const hostGlobDirs = inputs.filter(input => input.isHost).flatMap(input => input.globDirs)
 
     const isOutsideTarget = target =>
-      !SYNTHETIC_INPUT.test(target) && isOutsideFile(target, realpathOfFile)
+      !isVirtualLabel(target) && isOutsideFile(target, realpathOfFile)
 
     const isHostsOwn = label =>
       hostImported.has(label) ||
