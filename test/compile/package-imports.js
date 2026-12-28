@@ -2705,29 +2705,31 @@ for (const [name, specifier] of [
   })
 }
 
-test('an alias to a package file does not expose the rest of that package', async t => {
-  const app = freshDir(t)
-  const host = path.join(app, 'node_modules', 'host-pkg')
-  writePackage(host, 'host-pkg', 'module.exports = 1')
-  writeFileSync(path.join(host, 'public.js'), 'module.exports = 1')
-  writeFileSync(path.join(host, 'private.json'), JSON.stringify(SECRET))
-  const { cwd, dir } = installed(t, 'reacher', "module.exports = require('./inner')")
-  mkdirSync(path.join(dir, 'inner'))
-  writeFileSync(
-    path.join(dir, 'inner', 'package.json'),
-    JSON.stringify({
-      main: path.relative(path.join(dir, 'inner'), path.join(host, 'private.json'))
-    })
-  )
-  await t.throwsAsync(
-    build({
-      content: "module.exports = [require('shim'), require('reacher')]",
-      cwd,
-      esbuild: { absWorkingDir: app, alias: { shim: 'host-pkg/public.js' } }
-    }),
-    { message: OUTSIDE }
-  )
-})
+for (const target of ['host-pkg/public.js', 'host-pkg/public']) {
+  test(`an alias to ${target} does not expose the rest of that package`, async t => {
+    const app = freshDir(t)
+    const host = path.join(app, 'node_modules', 'host-pkg')
+    writePackage(host, 'host-pkg', 'module.exports = 1')
+    writeFileSync(path.join(host, 'public.js'), 'module.exports = 1')
+    writeFileSync(path.join(host, 'private.json'), JSON.stringify(SECRET))
+    const { cwd, dir } = installed(t, 'reacher', "module.exports = require('./inner')")
+    mkdirSync(path.join(dir, 'inner'))
+    writeFileSync(
+      path.join(dir, 'inner', 'package.json'),
+      JSON.stringify({
+        main: path.relative(path.join(dir, 'inner'), path.join(host, 'private.json'))
+      })
+    )
+    await t.throwsAsync(
+      build({
+        content: "module.exports = [require('shim'), require('reacher')]",
+        cwd,
+        esbuild: { absWorkingDir: app, alias: { shim: target } }
+      }),
+      { message: OUTSIDE }
+    )
+  })
+}
 
 const mapped = comment => `module.exports = 1\n${comment}`
 
