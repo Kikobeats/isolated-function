@@ -2563,3 +2563,25 @@ test('a snippet and a data URL keeping their source map inline build', async t =
 
   await t.notThrowsAsync(build({ content, cwd: freshDir(t), esbuild: { sourcemap: 'inline' } }))
 })
+
+test('a caller plugin turning source maps on keeps them checked', async t => {
+  const host = plantSecret(t)
+  writeFileSync(path.join(host, 'app.js.map'), HOST_MAP)
+  const plugin = {
+    name: 'late-sourcemap',
+    setup: build => {
+      build.initialOptions.sourcemap = 'inline'
+    }
+  }
+
+  const error = await t.throwsAsync(
+    build({
+      content: commented(path.join(host, 'app.js.map')),
+      cwd: freshDir(t),
+      esbuild: { plugins: [plugin] }
+    })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})

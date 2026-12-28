@@ -359,21 +359,21 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
         isInstalled(args.path) && archiveOf(args.path) ? refuseImport() : undefined
       )
 
-      if (live.sourcemap) {
-        const entryDir = path.dirname(entry)
+      const entryDir = path.dirname(entry)
+      const checkSourceMaps = (sourceOf, dir) =>
+        live.sourcemap ? refuseOutsideSourceMap(sourceOf(), dir) : undefined
 
-        build.onStart(() => refuseOutsideSourceMap(live.stdin.contents, entryDir))
+      build.onStart(() => checkSourceMaps(() => live.stdin.contents, entryDir))
 
-        build.onLoad({ filter: /.*/, namespace: 'dataurl' }, args =>
-          refuseOutsideSourceMap(dataUrlSource(args.path), entryDir)
-        )
+      build.onLoad({ filter: /.*/, namespace: 'dataurl' }, args =>
+        checkSourceMaps(() => dataUrlSource(args.path), entryDir)
+      )
 
-        build.onLoad({ filter: /.*/, namespace: 'file' }, args =>
-          isInstalled(args.path) && !callerFiles.has(args.path)
-            ? refuseOutsideSourceMap(readFileSync(args.path, 'utf8'), path.dirname(args.path))
-            : undefined
-        )
-      }
+      build.onLoad({ filter: /.*/, namespace: 'file' }, args =>
+        isInstalled(args.path) && !callerFiles.has(args.path)
+          ? checkSourceMaps(() => readFileSync(args.path, 'utf8'), path.dirname(args.path))
+          : undefined
+      )
     }
   }
 
