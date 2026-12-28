@@ -4,7 +4,6 @@ const { existsSync, readdirSync, readFileSync, realpathSync, statSync } = requir
 const path = require('path')
 
 const { isBuiltinModule } = require('./detect-dependencies')
-const outsideFilter = require('./outside-filter')
 
 const OUTSIDE = 'resolves outside the install directory'
 
@@ -22,8 +21,6 @@ const GLOB_WILDCARD = '*'
 
 const DEFAULT_RESOLVE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.css', '.json']
 
-const ZIP_MEMBER = /\.zip[\\/]/
-
 const ZIP_SEGMENTS = /\.zip(?=[\\/])/g
 
 const LABEL_SUFFIX = /[?#]| with \{/g
@@ -31,25 +28,6 @@ const LABEL_SUFFIX = /[?#]| with \{/g
 const ATTACKER_INPUT = /^<data:/
 
 const REMOTE_OR_INLINE_URL = /^(?:data|https?):/
-
-const miscased = name => {
-  const either = char => (char === 's' ? '[sSſ]' : `[${char}${char.toUpperCase()}]`)
-  const chars = [...name]
-  const uppercased = chars.flatMap((char, index) =>
-    char === '_'
-      ? []
-      : [
-          chars
-            .map((other, at) =>
-              at === index ? char.toUpperCase() : other === '_' ? '_' : either(other)
-            )
-            .join('')
-        ]
-  )
-  return [...uppercased, name.replace('s', 'ſ')]
-}
-
-const MISCASED_MODULES = new RegExp(`[\\\\/](?:${miscased('node_modules').join('|')})[\\\\/]`)
 
 const percentDecoded = url => {
   try {
@@ -68,6 +46,11 @@ const dataUrlSource = url => {
     .map((part, index) => (index % 2 ? Buffer.from(part.slice(1), 'hex') : Buffer.from(part)))
   return Buffer.concat(bytes).toString()
 }
+
+const isMiscasedModules = segment =>
+  segment !== 'node_modules' && segment.toUpperCase() === 'NODE_MODULES'
+
+const goesThroughMiscasedModules = file => file.split(/[\\/]/).slice(0, -1).some(isMiscasedModules)
 
 const isRuntimeModule = specifier => specifier.startsWith('node:') || isBuiltinModule(specifier)
 
@@ -199,8 +182,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   let live = options
 
   const nodePaths = () => (live.nodePaths ?? []).map(dir => path.resolve(base, dir))
-  const currentPrefixes = () => [...install, ...prefixesOf(nodePaths())]
-  const readable = once(currentPrefixes)
+  const readable = once(() => [...install, ...prefixesOf(nodePaths())])
   const isInstalled = file => startsWithAny(file, install)
   const isReadable = file => startsWithAny(file, readable())
 
@@ -345,20 +327,6 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
         if (leavesInstall(args)) return refuse(`Dependency '${args.path}'`)
       })
 
-      build.onLoad({ filter: outsideFilter(currentPrefixes()), namespace: 'file' }, args => {
-        if (!isAllowed(args.path)) {
-          outsideLoads.add(path.relative(base, args.path).split(path.sep).join('/'))
-        }
-      })
-
-      build.onLoad({ filter: MISCASED_MODULES, namespace: 'file' }, args =>
-        isInstalled(args.path) ? refuseImport() : undefined
-      )
-
-      build.onLoad({ filter: ZIP_MEMBER, namespace: 'file' }, args =>
-        isInstalled(args.path) && archiveOf(args.path) ? refuseImport() : undefined
-      )
-
       const entryDir = path.dirname(entry)
       const checkSourceMaps = (sourceOf, dir) =>
         live.sourcemap ? refuseOutsideSourceMap(sourceOf(), dir) : undefined
@@ -369,11 +337,13 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
         checkSourceMaps(() => dataUrlSource(args.path), entryDir)
       )
 
-      build.onLoad({ filter: /.*/, namespace: 'file' }, args =>
-        isInstalled(args.path) && !callerFiles.has(args.path)
-          ? checkSourceMaps(() => readFileSync(args.path, 'utf8'), path.dirname(args.path))
-          : undefined
-      )
+      build.onLoad({ filter: /.*/, namespace: 'file' }, ({ path: file }) => {
+        if (!isAllowed(file)) outsideLoads.add(path.relative(base, file).split(path.sep).join('/'))
+        if (!isInstalled(file)) return
+        if (goesThroughMiscasedModules(file) || archiveOf(file)) return refuseImport()
+        if (callerFiles.has(file)) return
+        return checkSourceMaps(() => readFileSync(file, 'utf8'), path.dirname(file))
+      })
     }
   }
 
