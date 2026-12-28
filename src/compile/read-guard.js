@@ -12,13 +12,11 @@ const SOURCE_MAP_COMMENT = /\/[/*][#@][ \t]*sourceMappingURL=(\S+?)(?=(?:\*\/)?(
 
 const PLAIN_RELATIVE_PATH = /^(?:\.\.?\/|[\w@+-][\w.@+-]*\/)*[\w@+-][\w.@+-]*(?:\?[\w.=&-]*)?$/
 
-const UNREAD_SOURCE_MAP = /^(?:data|https?):/
-
 const VIRTUAL_SEGMENT = /(?:^|[\\/])(?:__virtual__|\$\$virtual)(?:[\\/]|$)/
 
 const SYNTHETIC_INPUT = /^(?:<|\(disabled\)|[\w-]+:)/
 
-const URL_SPECIFIER = /^(?:data|https?):/
+const REMOTE_OR_INLINE_URL = /^(?:data|https?):/
 
 const miscased = name => {
   const either = char => (char === 's' ? '[sSſ]' : `[${char}${char.toUpperCase()}]`)
@@ -51,15 +49,15 @@ const isPathSpecifier = specifier =>
   path.isAbsolute(specifier) || /^\.\.?(?:[\\/]|$)/.test(specifier)
 
 const climbsOut = specifier =>
-  !URL_SPECIFIER.test(specifier) && path.posix.normalize(specifier).split('/')[0] === '..'
+  !REMOTE_OR_INLINE_URL.test(specifier) && path.posix.normalize(specifier).split('/')[0] === '..'
 
 const withoutSuffix = specifier => specifier.replace(/(?<=.)[?#].*$/s, '')
 
-const packageName = specifier => {
-  const segments = specifier.split('/')
-  const name = segments.slice(0, specifier.startsWith('@') ? 2 : 1)
-  return name.join('/')
-}
+const packageName = specifier =>
+  specifier
+    .split('/')
+    .slice(0, specifier.startsWith('@') ? 2 : 1)
+    .join('/')
 
 const matchesPattern = (specifier, pattern) => {
   const [head, tail] = pattern.split('*')
@@ -159,19 +157,20 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     Object.keys(live.alias ?? {}).find(key => matchesPattern(specifier, key))
 
   const aliasRoots = once(() =>
-    Object.values(live.alias ?? {}).map(target => {
-      if (isPathSpecifier(target)) return realpathOfTarget(path.resolve(base, target))
-      const name = packageName(target)
-      return name && realpathOfTarget(findPackageDir(base, name))
-    })
+    Object.values(live.alias ?? {}).map(target =>
+      realpathOfTarget(
+        isPathSpecifier(target)
+          ? path.resolve(base, target)
+          : findPackageDir(base, packageName(target))
+      )
+    )
   )
 
   const linkedRoots = once(() => nodePaths().flatMap(linkedPackages))
 
   const isCallerPath = file =>
     callerFiles.has(file) ||
-    aliasRoots().some(root => root && isAtOrUnder(file, root)) ||
-    linkedRoots().some(root => isAtOrUnder(file, root))
+    [...aliasRoots(), ...linkedRoots()].some(root => isAtOrUnder(file, root))
 
   const isAllowed = file => isReadable(file) || isCallerPath(file)
 
@@ -224,7 +223,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const refuseImport = () => refuse('A dependency import')
 
   const isOutsideSourceMap = (url, dir) => {
-    if (UNREAD_SOURCE_MAP.test(url)) return false
+    if (REMOTE_OR_INLINE_URL.test(url)) return false
     if (!PLAIN_RELATIVE_PATH.test(url) || VIRTUAL_SEGMENT.test(url)) return true
     return [url, url.split('?')[0]].some(
       candidate => !isAllowed(realpathOfTarget(path.resolve(dir, candidate)))
