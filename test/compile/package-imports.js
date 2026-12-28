@@ -2523,3 +2523,43 @@ test('a package injected by name is resolved as a package', async t => {
 
   t.true(outputFiles[0].text.includes('injected-package'))
 })
+
+const commented = url => `module.exports = 1\n//# sourceMappingURL=${url}\n`
+
+const dataModule = source => `data:text/javascript,${encodeURIComponent(source)}`
+
+const base64Module = source =>
+  `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
+
+for (const [title, sourceOf] of [
+  ['the snippet', url => ({ content: commented(url) })],
+  ['a data URL in the snippet', url => ({ content: requiring(dataModule(commented(url))) })],
+  ['a data URL in a package', url => ({ index: requiring(dataModule(commented(url))) })],
+  ['a base64 data URL in a package', url => ({ index: requiring(base64Module(commented(url))) })],
+  [
+    'a data URL with a stray byte escape',
+    url => ({ index: requiring(`${dataModule(commented(url))}//%ff`) })
+  ]
+]) {
+  test(`a source map named by ${title} cannot read a host file`, async t => {
+    const host = plantSecret(t)
+    writeFileSync(path.join(host, 'app.js.map'), HOST_MAP)
+    const url = `file://${path.join(host, 'app.js.map')}`
+    const { content = requiring('mapping'), index = '' } = sourceOf(url)
+    const { cwd } = installed(t, 'mapping', index)
+
+    const error = await t.throwsAsync(build({ content, cwd, esbuild: { sourcemap: 'inline' } }))
+
+    t.regex(error.message, OUTSIDE)
+    assertNoSecret(t, error)
+  })
+}
+
+test('a snippet and a data URL keeping their source map inline build', async t => {
+  const inline = 'data:application/json;base64,e30='
+  const content = `require(${JSON.stringify(
+    dataModule(commented(inline))
+  )})\n//# sourceMappingURL=${inline}`
+
+  await t.notThrowsAsync(build({ content, cwd: freshDir(t), esbuild: { sourcemap: 'inline' } }))
+})

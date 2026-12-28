@@ -57,6 +57,18 @@ const percentDecoded = url => {
   } catch {}
 }
 
+const PERCENT_ESCAPE = /(%[\da-f]{2})/i
+
+const dataUrlSource = url => {
+  const comma = url.indexOf(',')
+  const body = url.slice(comma + 1)
+  if (url.slice(0, comma).endsWith(';base64')) return Buffer.from(body, 'base64').toString()
+  const bytes = body
+    .split(PERCENT_ESCAPE)
+    .map((part, index) => (index % 2 ? Buffer.from(part.slice(1), 'hex') : Buffer.from(part)))
+  return Buffer.concat(bytes).toString()
+}
+
 const isRuntimeModule = specifier => specifier.startsWith('node:') || isBuiltinModule(specifier)
 
 const isPathSpecifier = specifier =>
@@ -298,9 +310,8 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     )
   }
 
-  const refuseOutsideSourceMap = file => {
-    const dir = path.dirname(file)
-    for (const [, opener, run] of readFileSync(file, 'utf8').matchAll(SOURCE_MAP_COMMENT)) {
+  const refuseOutsideSourceMap = (source, dir) => {
+    for (const [, opener, run] of source.matchAll(SOURCE_MAP_COMMENT)) {
       const url = opener === '*' ? run.split('*/')[0] : run
       if (isOutsideSourceMap(url, dir)) return refuseImport()
     }
@@ -349,9 +360,17 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
       )
 
       if (live.sourcemap) {
+        const entryDir = path.dirname(entry)
+
+        build.onStart(() => refuseOutsideSourceMap(live.stdin.contents, entryDir))
+
+        build.onLoad({ filter: /.*/, namespace: 'dataurl' }, args =>
+          refuseOutsideSourceMap(dataUrlSource(args.path), entryDir)
+        )
+
         build.onLoad({ filter: /.*/, namespace: 'file' }, args =>
           isInstalled(args.path) && !callerFiles.has(args.path)
-            ? refuseOutsideSourceMap(args.path)
+            ? refuseOutsideSourceMap(readFileSync(args.path, 'utf8'), path.dirname(args.path))
             : undefined
         )
       }
