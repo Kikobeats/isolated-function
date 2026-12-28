@@ -1909,12 +1909,18 @@ const hostFile = t => {
 
 test('an import written in a data URL is judged as a package import', t => {
   const target = hostFile(t)
+  const importer = hostFile(t)
+  const hostOwn = {
+    [importer]: { imports: [{ path: target }, { path: importer }] },
+    [target]: { imports: [] }
+  }
 
+  t.notThrows(() => verifyInputs(t, hostOwn))
   t.throws(
     () =>
       verifyInputs(t, {
-        '<data:text/javascript,1>': { imports: [{ path: target }] },
-        [hostFile(t)]: { imports: [{ path: target }] }
+        ...hostOwn,
+        '<data:text/javascript,1>': { imports: [{ path: target }] }
       }),
     { message: OUTSIDE }
   )
@@ -1934,4 +1940,146 @@ test('only a glob pattern of a host file opens the files it names', t => {
 
   t.notThrows(() => verifyInputs(t, inputsWith(true)))
   t.throws(() => verifyInputs(t, inputsWith(false)), { message: OUTSIDE })
+})
+
+const appWithSecret = t => {
+  const app = freshDir(t)
+  mkdirSync(path.join(app, 'config'))
+  writeFileSync(path.join(app, 'config', 'secret.json'), JSON.stringify({ secret: SECRET }))
+  writeFileSync(path.join(app, 'index.js'), 'module.exports = 1')
+  return app
+}
+
+test.serial('a snippet with no dependencies cannot glob the application', async t => {
+  const app = appWithSecret(t)
+  const previous = process.cwd()
+  process.chdir(app)
+  t.teardown(() => process.chdir(previous))
+
+  const error = await t.throwsAsync(
+    compile("n => require('./' + n + '.json')", { tmpdir: freshDir(t) })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('a snippet cannot glob the install directory it was not given by name', async t => {
+  const { cwd } = installed(t, 'plain', 'module.exports = 1')
+
+  const error = await t.throwsAsync(
+    build({ content: "module.exports = n => require('./node_modules/' + n)", cwd })
+  )
+
+  t.regex(error.message, OUTSIDE)
+})
+
+const deepExport = `${Array.from({ length: 30 }, (_, index) => index).join('/')}`
+
+for (const [marker, landing] of [
+  ['?', 'the filesystem root'],
+  ['#', 'the filesystem root'],
+  ['?', 'a host file'],
+  ['?', 'a nodePaths file']
+]) {
+  test(`a ${marker} suffix reaching ${landing} cannot make a package file a caller file`, async t => {
+    const host = plantSecret(t)
+    const { cwd, dir } = installed(t, 'relabel', "module.exports = require('./entry')")
+    const nodePath = freshDir(t)
+    writeFileSync(path.join(nodePath, 'own.js'), '')
+    const landings = {
+      'the filesystem root': '',
+      'a host file': `${host}/secret.json`,
+      'a nodePaths file': `${nodePath}/own.js`
+    }
+    const suffixed = `relabel/${deepExport}${marker}${'/..'.repeat(29)}${landings[landing]}`
+    writeFileSync(path.join(dir, 'entry.js'), requiring(suffixed))
+    writeFileSync(path.join(dir, 'a.js'), requiring('escaping'))
+    writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({
+        name: 'relabel',
+        exports: { '.': './index.js', [`./${deepExport}`]: './a.js' }
+      })
+    )
+    const escaping = path.join(cwd, 'node_modules', 'escaping')
+    mkdirSync(escaping)
+    writeFileSync(
+      path.join(escaping, 'package.json'),
+      JSON.stringify({
+        name: 'escaping',
+        main: path.relative(escaping, path.join(host, 'secret.json'))
+      })
+    )
+
+    const error = await t.throwsAsync(buildRequiring(cwd, 'relabel', { nodePaths: [nodePath] }))
+
+    assertNoSecret(t, error)
+  })
+}
+
+test('a package glob cannot reach files a host package glob opens', async t => {
+  const project = freshDir(t)
+  const nodePath = path.join(project, 'app', 'node_modules')
+  writePackage(
+    path.join(nodePath, 'i18n'),
+    'i18n',
+    "module.exports = lang => require('../../config/' + lang + '.json')"
+  )
+  mkdirSync(path.join(project, 'app', 'config'))
+  writeFileSync(path.join(project, 'app', 'config', 'en.json'), '{}')
+  writeFileSync(path.join(project, 'app', 'config', 'keys.js'), `module.exports = '${SECRET}'`)
+  const { cwd, dir } = installed(t, 'climber', '')
+  const climb = path.relative(dir, path.join(project, 'app', 'config'))
+  writeFileSync(
+    path.join(dir, 'index.js'),
+    `require('i18n'); module.exports = n => require('${climb}/' + n + '.js')`
+  )
+
+  const error = await t.throwsAsync(
+    build({
+      content: "module.exports = () => require('climber')",
+      cwd,
+      nodePaths: [nodePath]
+    })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('a caller file imported with a suffix keeps its outside imports', async t => {
+  const project = freshDir(t)
+  writeFileSync(path.join(project, 'shim.js'), "module.exports = require('./w.js?inline')")
+  writeFileSync(path.join(project, 'w.js'), "module.exports = require('./next')")
+  writeFileSync(path.join(project, 'next.js'), "module.exports = 'after-suffix'")
+  const { cwd } = installed(t, 'plain', 'module.exports = 1')
+
+  const { outputFiles } = await buildRequiring(cwd, 'plain', {
+    inject: [path.join(project, 'shim.js')]
+  })
+
+  t.true(outputFiles[0].text.includes('after-suffix'))
+})
+
+test('a plugin module that is not on disk imports from the directory it names', async t => {
+  const callerDir = freshDir(t)
+  writeFileSync(path.join(callerDir, 'helper.js'), "module.exports = 'named-dir-helper'")
+  const plugin = {
+    name: 'virtual-file',
+    setup (build) {
+      build.onResolve({ filter: /^generated$/ }, () => ({
+        path: path.join(callerDir, 'not-on-disk.js')
+      }))
+      build.onLoad({ filter: /not-on-disk/ }, () => ({
+        contents: "module.exports = require('./helper')",
+        resolveDir: callerDir
+      }))
+    }
+  }
+  const { cwd } = installed(t, 'uses-generated', requiring('generated'))
+
+  const { outputFiles } = await buildRequiring(cwd, 'uses-generated', { plugins: [plugin] })
+
+  t.true(outputFiles[0].text.includes('named-dir-helper'))
 })

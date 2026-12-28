@@ -365,52 +365,61 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     throw leaks ? failure() : error
   }
 
-  const isHostInput = (label, realpathOfFile) => {
-    if (ATTACKER_INPUT.test(label)) return false
-    if (SYNTHETIC_INPUT.test(label)) return true
-    const file = path.resolve(base, label)
-    if (authoredDirs.has(file)) return true
-    const real = realpathOfFile(file)
-    return real !== undefined && !isInstalled(real)
+  const loadedFileOf = label => {
+    const [whole, ...cuts] = labelledPaths(label).map(spelling => path.resolve(base, spelling))
+    return [...cuts, whole].find(file => authoredDirs.has(file) || isFile(file))
   }
 
-  const globbedBy = ([label, { imports }]) =>
-    imports
-      .filter(({ path: pattern, external }) => external && pattern.includes(GLOB_WILDCARD))
-      .map(({ path: pattern }) => {
-        const fixed = pattern.slice(0, pattern.indexOf(GLOB_WILDCARD))
-        const fixedDir = fixed.slice(0, fixed.lastIndexOf('/') + 1)
-        return asPrefix(realpathOfTarget(path.resolve(base, path.dirname(label), fixedDir)))
-      })
+  const describeInput =
+    realpathOfFile =>
+      ([label, { imports }]) => {
+        const file = loadedFileOf(label)
+        const dir = authoredDirs.get(file) ?? path.dirname(file ?? path.resolve(base, label))
+        const isEntry = path.resolve(base, label) === entry
+        const real = file && realpathOfFile(file)
+        const isHost =
+        !isEntry &&
+        !ATTACKER_INPUT.test(label) &&
+        (SYNTHETIC_INPUT.test(label) ||
+          authoredDirs.has(file) ||
+          (real !== undefined && !isInstalled(real)))
+        const globDirs = imports
+          .filter(({ path: target, external }) => external && target.includes(GLOB_WILDCARD))
+          .map(({ path: target }) => {
+            const fixed = target.slice(0, target.indexOf(GLOB_WILDCARD))
+            const fixedDir = fixed.slice(0, fixed.lastIndexOf('/') + 1)
+            return asPrefix(realpathOfTarget(path.resolve(dir, fixedDir)))
+          })
+        const edges = imports
+          .filter(({ external }) => !external)
+          .map(({ path: target, original = target }) => ({
+            target,
+            isHost: isHost && (SYNTHETIC_INPUT.test(label) || !entersInstall(original, dir))
+          }))
+        return { label, isEntry, isHost, globDirs, edges }
+      }
 
   const verify = result => {
     const realpathOfFile = createRealpathOfFile()
-    const inputs = Object.entries(result.metafile.inputs)
-    const hostInputs = inputs.filter(([label]) => isHostInput(label, realpathOfFile))
-    const edges = inputs.flatMap(([label, { imports }]) => {
-      const host = hostInputs.some(([other]) => other === label)
-      const file = path.resolve(base, label)
-      const dir = authoredDirs.get(file) ?? path.dirname(file)
-      return imports
-        .filter(({ external }) => !external)
-        .map(({ path: target, original = target }) => ({
-          target,
-          host: host && (SYNTHETIC_INPUT.test(label) || !entersInstall(original, dir))
-        }))
-    })
-    const hostImported = new Set(edges.filter(edge => edge.host).map(edge => edge.target))
-    const hostGlobs = hostInputs.flatMap(globbedBy)
+    const inputs = Object.entries(result.metafile.inputs).map(describeInput(realpathOfFile))
+    const edges = inputs.flatMap(input => input.edges)
+    const hostImported = new Set(edges.filter(edge => edge.isHost).map(edge => edge.target))
+    const hostGlobDirs = inputs.filter(input => input.isHost).flatMap(input => input.globDirs)
 
     const isOutsideTarget = target =>
       !SYNTHETIC_INPUT.test(target) && isOutsideFile(target, realpathOfFile)
 
     const isHostsOwn = label =>
       hostImported.has(label) ||
-      startsWithAny(realpathOfFile(path.resolve(base, label)) ?? '', hostGlobs)
+      startsWithAny(realpathOfFile(path.resolve(base, label)) ?? '', hostGlobDirs)
+
+    const globsOutside = ({ isEntry, isHost, globDirs }) =>
+      !isHost && globDirs.some(dir => isEntry || !isAllowed(path.join(dir, GLOB_WILDCARD)))
 
     const outside =
-      edges.some(edge => !edge.host && isOutsideTarget(edge.target)) ||
-      inputs.some(([label]) => isOutsideTarget(label) && !isHostsOwn(label))
+      edges.some(edge => !edge.isHost && isOutsideTarget(edge.target)) ||
+      inputs.some(globsOutside) ||
+      inputs.some(({ label }) => isOutsideTarget(label) && !isHostsOwn(label))
     if (outside) throw failure()
     return result
   }
