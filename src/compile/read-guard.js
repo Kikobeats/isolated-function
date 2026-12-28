@@ -177,6 +177,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const rawBase = options.absWorkingDir ?? process.cwd()
   const base = realpathOf(rawBase) ?? rawBase
   const install = prefixesOf([cwd])
+  const packageDirs = install.map(prefix => path.join(prefix, 'node_modules', path.sep))
   const callerFiles = new Set()
   const authoredDirs = new Map()
   const outsideLoads = new Set()
@@ -204,11 +205,14 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     return new Set([...aliased, ...nodePaths().flatMap(linkedPackages)])
   })
 
+  const isPackageFile = file => startsWithAny(file, packageDirs)
+  const isCallerSource = file => callerFiles.has(file) && !isPackageFile(file)
+
   const isAllowed = file =>
     isReadable(file) || callerFiles.has(file) || isWithin(file, configuredRoots())
 
   const isHostImport = ({ importer, resolveDir }) =>
-    !importer || (resolveDir && !isInstalled(asPrefix(resolveDir)))
+    !importer || isCallerSource(importer) || (resolveDir && !isInstalled(asPrefix(resolveDir)))
 
   const aliasedTarget = specifier => {
     const [key] = Object.keys(live.alias ?? {})
@@ -374,7 +378,8 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const quotesHostFile = ({ location, notes = [] }) =>
     [location, ...notes.map(note => note.location)].some(quoted => {
       if (!quoted || SYNTHETIC_INPUT.test(quoted.file)) return false
-      return !isTsconfig(quoted.file) && isOutsideFile(quoted.file, realpathOf)
+      const isCallerConfig = isTsconfig(quoted.file) && !outsideLoads.has(quoted.file)
+      return !isCallerConfig && isOutsideFile(quoted.file, realpathOf)
     })
 
   const failure = () => {
@@ -407,6 +412,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
         !ATTACKER_INPUT.test(label) &&
         (SYNTHETIC_INPUT.test(label) ||
           authoredDirs.has(file) ||
+          isCallerSource(file) ||
           (real !== undefined && !isInstalled(real)))
         const globDirs = imports
           .filter(({ path: target, external }) => external && target.includes(GLOB_WILDCARD))

@@ -2603,3 +2603,50 @@ test('a file named like a miscased node_modules is not a directory of packages',
 
   t.true(outputFiles[0].text.includes('own-file'))
 })
+
+const outsideHelper = t => {
+  const helper = path.join(freshDir(t), 'helper.js')
+  writeFileSync(helper, "module.exports = 'outside-helper'")
+  return `export const injected = require(${JSON.stringify(helper)})`
+}
+
+test('a file injected from the working directory keeps its outside imports', async t => {
+  const cwd = freshDir(t)
+  writeFileSync(path.join(cwd, 'shim.js'), outsideHelper(t))
+
+  const { outputFiles } = await build({
+    content: 'module.exports = injected',
+    cwd,
+    esbuild: { inject: [path.join(cwd, 'shim.js')] }
+  })
+
+  t.true(outputFiles[0].text.includes('outside-helper'))
+})
+
+test('an injected package file cannot import outside the install directory', async t => {
+  const cwd = freshDir(t)
+  const dir = path.join(cwd, 'node_modules', 'shim-pkg')
+  writePackage(dir, 'shim-pkg', outsideHelper(t))
+
+  await t.throwsAsync(
+    build({
+      content: 'module.exports = injected',
+      cwd,
+      esbuild: { inject: [path.join(dir, 'index.js')] }
+    }),
+    { message: OUTSIDE }
+  )
+})
+
+test('a package loading the caller tsconfig cannot quote it', async t => {
+  const host = plantSecret(t)
+  const tsconfig = path.join(host, 'tsconfig.json')
+  writeFileSync(tsconfig, `{\n  // ${SECRET}\n  "compilerOptions": {}\n}`)
+  const { cwd, dir } = installed(t, 'config-reader', requiring('./config.json'))
+  symlinkSync(tsconfig, path.join(dir, 'config.json'))
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'config-reader', { tsconfig }))
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
