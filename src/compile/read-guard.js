@@ -126,9 +126,7 @@ const createRealpathOfFile = () => {
       directory = { real: realpathOf(dir), files: regularFiles(dir) }
       directories.set(dir, directory)
     }
-    return directory.real && directory.files.has(name)
-      ? path.join(directory.real, name)
-      : realpathOf(file)
+    return directory.files.has(name) ? path.join(directory.real, name) : realpathOf(file)
   }
 }
 

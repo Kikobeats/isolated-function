@@ -2,6 +2,7 @@
 
 const {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -23,6 +24,17 @@ const compile = require('../../src/compile')
 
 const SECRET = 'planted-on-the-host'
 const OUTSIDE = /resolves outside the install directory/
+
+const isCaseSensitive = (() => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'isolated-fn-case-'))
+  const sensitive = !existsSync(path.join(dir, '..', path.basename(dir).toUpperCase()))
+  rmSync(dir, { recursive: true })
+  return sensitive
+})()
+
+const caseSensitiveTest = isCaseSensitive ? test : test.skip
+
+const caseInsensitiveTest = isCaseSensitive ? test.skip : test
 
 const freshDir = t => {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'isolated-fn-imports-')))
@@ -837,12 +849,15 @@ test('a source map shipped inside a package still builds', async t => {
   await t.notThrowsAsync(buildRequiring(cwd, 'mapped-own', { sourcemap: 'inline' }))
 })
 
-test('a package tsconfig reached through a miscased node_modules is not read', async t => {
-  const { cwd, dir } = installed(t, 'miscased', requiring('../../NODE_MODULES/miscased/own'))
-  writeFileSync(path.join(dir, 'own.js'), 'module.exports = 1')
+caseInsensitiveTest(
+  'a package tsconfig reached through a miscased node_modules is not read',
+  async t => {
+    const { cwd, dir } = installed(t, 'miscased', requiring('../../NODE_MODULES/miscased/own'))
+    writeFileSync(path.join(dir, 'own.js'), 'module.exports = 1')
 
-  await t.throwsAsync(buildRequiring(cwd, 'miscased'), { message: OUTSIDE })
-})
+    await t.throwsAsync(buildRequiring(cwd, 'miscased'), { message: OUTSIDE })
+  }
+)
 
 test('the caller tsconfig is not bundled by a package', async t => {
   const tsconfig = path.join(freshDir(t), 'tsconfig.json')
@@ -1089,7 +1104,7 @@ test('a link esbuild cannot detect does not reach the bundle', async t => {
   assertNoSecret(t, error)
 })
 
-test('a node_modules spelled with a long s is refused', async t => {
+caseInsensitiveTest('a node_modules spelled with a long s is refused', async t => {
   const { cwd, dir } = installed(t, 'longs', requiring('../../node_module\u017f/longs/own'))
   writeFileSync(path.join(dir, 'own.js'), 'module.exports = 1')
 
@@ -1291,3 +1306,19 @@ test('an alias to a scoped host package does not open its whole scope', async t 
   t.regex(error.message, OUTSIDE)
   assertNoSecret(t, error)
 })
+
+for (const [link, twin] of [
+  ['s.json', 'S.json'],
+  ['S.json', 's.json']
+]) {
+  caseSensitiveTest(`a link ${link} hidden by ${twin} is not bundled`, async t => {
+    const host = plantSecret(t)
+    const { cwd, dir } = installed(t, 'twins', requiring(`./${link}`))
+    symlinkSync(path.join(host, 'secret.json'), path.join(dir, link))
+    writeFileSync(path.join(dir, twin), '{}')
+
+    const error = await t.throwsAsync(buildRequiring(cwd, 'twins')).catch(() => {})
+
+    assertNoSecret(t, error ?? {})
+  })
+}
