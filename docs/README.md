@@ -170,6 +170,8 @@ await isEmoji('foo') // => false
 
 The hosted code and its dependencies are bundled into a single file with [esbuild](https://esbuild.github.io/) before execution.
 
+esbuild runs on the host, before the code is isolated, so the bundle reads only the directory the dependencies are installed into and the `nodePaths` directories. An import inside an installed package that resolves anywhere else, through an absolute path, a `..` that leaves the directory, a symlink or a package installed in an outer directory, fails the build without reading the file. Files the `esbuild` option adds, such as `inject`, and what they import are yours and are not checked. The guard needs esbuild's real paths, so `preserveSymlinks` is always off.
+
 Dependencies are installed into a shared persistent directory and reused across invocations, so only the first call that requires a given package pays the install cost.
 
 Installation runs in-process through [upm](https://github.com/unjs/upm), so no package manager needs to be on the `PATH`. Package lifecycle scripts never run, a required package without a version resolves to its latest release with no minimum release age, and downloaded packages are cached in upm's shared store (`~/.upm/store`, or `UPM_STORE`).
@@ -392,7 +394,7 @@ const fn = isolatedFunction(code, { tmpdir: '/tmp/my-isolated-deps-tenant-a' })
 
 Installs into one directory run one at a time, and installs into different directories run at the same time. An install that never finishes, such as a tarball URL whose server never answers, holds up only the calls that install into its directory.
 
-Keep a call's directory outside the instance's, and remove it yourself. `teardown()` removes the instance's directory and everything in it, and a directory inside another one also finds the packages installed in the outer one, before those in `nodePaths`.
+Keep a call's directory outside the instance's, and remove it yourself. `teardown()` removes the instance's directory and everything in it. A call never bundles a package installed in an outer directory: it installs its own.
 
 #### installSsrf
 
