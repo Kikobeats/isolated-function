@@ -59,7 +59,8 @@ const publish = async (t, name, index) => {
 }
 
 const assertNoSecret = (t, error) => {
-  t.false(inspect(error, { depth: Infinity }).includes(SECRET))
+  const reported = [error, error.errors, error.warnings]
+  t.false(inspect(reported, { depth: Infinity }).includes(SECRET))
 }
 
 const PACKAGE_IMPORTS = [
