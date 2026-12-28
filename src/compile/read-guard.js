@@ -1,6 +1,6 @@
 'use strict'
 
-const { readdirSync, readFileSync, realpathSync } = require('fs')
+const { existsSync, readdirSync, readFileSync, realpathSync, statSync } = require('fs')
 const path = require('path')
 
 const { isBuiltinModule } = require('./detect-dependencies')
@@ -17,6 +17,10 @@ const VIRTUAL_SEGMENT = /(?:^|[\\/])(?:__virtual__|\$\$virtual)(?:[\\/]|$)/
 const SYNTHETIC_INPUT = /^(?:<|\(disabled\)|[\w-]{2,}:|[\w-]:(?![\\/]))/
 
 const DEFAULT_RESOLVE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.css', '.json']
+
+const ZIP_MEMBER = /\.zip[\\/]/
+
+const LABEL_SUFFIX = /[?#]| with \{/g
 
 const REMOTE_OR_INLINE_URL = /^(?:data|https?):/
 
@@ -38,6 +42,10 @@ const miscased = name => {
 }
 
 const MISCASED_MODULES = new RegExp(`[\\\\/](?:${miscased('node_modules').join('|')})[\\\\/]`)
+
+const UNVERIFIABLE_PATH = new RegExp(
+  [MISCASED_MODULES, ZIP_MEMBER].map(pattern => pattern.source).join('|')
+)
 
 class CallerResolve {
   constructor (callerData) {
@@ -90,7 +98,11 @@ const prefixesOf = dirs =>
 
 const startsWithAny = (file, prefixes) => prefixes.some(prefix => file.startsWith(prefix))
 
-const isAtOrUnder = (file, root) => file === root || file.startsWith(asPrefix(root))
+const isWithin = (file, roots) => {
+  if (roots.has(file)) return true
+  const parent = path.dirname(file)
+  return parent !== file && isWithin(parent, roots)
+}
 
 const once = compute => {
   let cached
@@ -100,7 +112,7 @@ const once = compute => {
 const findPackageDir = (from, name) => {
   const dir = path.join(from, 'node_modules', name)
   const parent = path.dirname(from)
-  if (realpathOf(dir) || parent === from) return dir
+  if (existsSync(dir) || parent === from) return dir
   return findPackageDir(parent, name)
 }
 
@@ -127,6 +139,36 @@ const createRealpathOfFile = () => {
   }
 }
 
+const isFile = file => {
+  try {
+    return statSync(file).isFile()
+  } catch {
+    return false
+  }
+}
+
+const labelledPaths = label => [
+  label,
+  ...Array.from(label.matchAll(LABEL_SUFFIX), ({ index }) => label.slice(0, index))
+]
+
+const stringLeaves = value => {
+  if (typeof value === 'string') return [value]
+  return Object.values(value ?? {}).flatMap(stringLeaves)
+}
+
+const manifestImports = dir => {
+  try {
+    return JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).imports
+  } catch {}
+}
+
+const findManifestDir = from => {
+  const parent = path.dirname(from)
+  if (isFile(path.join(from, 'package.json')) || parent === from) return from
+  return findManifestDir(parent)
+}
+
 const linkedPackages = dir => {
   try {
     return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
@@ -144,6 +186,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const base = realpathOf(rawBase) ?? rawBase
   const install = prefixesOf([cwd])
   const callerFiles = new Set()
+  const callerRoots = new Set()
   let live = options
 
   const nodePaths = () => (live.nodePaths ?? []).map(dir => path.resolve(base, dir))
@@ -152,54 +195,76 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const isInstalled = file => startsWithAny(file, install)
   const isReadable = file => startsWithAny(file, readable())
 
-  const aliasKey = specifier =>
-    Object.keys(live.alias ?? {})
-      .filter(key => matchesPattern(specifier, key))
-      .sort((one, other) => other.length - one.length)[0]
+  const isAliased = specifier =>
+    Object.keys(live.alias ?? {}).some(key => matchesPattern(specifier, key))
 
-  const resolveAliasFile = file => {
+  const fileFor = file => {
     const extensions = live.resolveExtensions ?? DEFAULT_RESOLVE_EXTENSIONS
     const candidates = [file, ...extensions.map(extension => file + extension)]
     return candidates.find(realpathOf) ?? file
   }
 
-  const packageDirOf = (from, name) => {
+  const packageDirs = new Map()
+
+  const findPackage = (from, name) => {
     const local = findPackageDir(from, name)
-    if (realpathOf(local)) return local
+    if (existsSync(local)) return local
     return (
       nodePaths()
         .map(dir => path.join(dir, name))
-        .find(realpathOf) ?? local
+        .find(existsSync) ?? local
     )
   }
 
-  const aliasRoots = once(() =>
-    Object.values(live.alias ?? {}).map(target =>
+  const packageDirOf = (from, name) => {
+    const key = `${from}\0${name}`
+    if (!packageDirs.has(key)) packageDirs.set(key, findPackage(from, name))
+    return packageDirs.get(key)
+  }
+
+  const configuredRoots = once(() => {
+    const aliased = Object.values(live.alias ?? {}).map(target =>
       realpathOfTarget(
         isPathSpecifier(target)
-          ? resolveAliasFile(path.resolve(base, target))
+          ? fileFor(path.resolve(base, target))
           : findPackageDir(base, packageName(target))
       )
     )
-  )
-
-  const linkedRoots = once(() => nodePaths().flatMap(linkedPackages))
+    return new Set([...aliased, ...nodePaths().flatMap(linkedPackages)])
+  })
 
   const isCallerPath = file =>
-    callerFiles.has(file) ||
-    [...aliasRoots(), ...linkedRoots()].some(root => isAtOrUnder(file, root))
+    callerFiles.has(file) || isWithin(file, configuredRoots()) || isWithin(file, callerRoots)
 
   const isAllowed = file => isReadable(file) || isCallerPath(file)
 
   const isCallerImport = ({ importer, resolveDir }) =>
     !importer || !isInstalled(asPrefix(resolveDir))
 
-  const entersInstall = ({ path: specifier, resolveDir }) => {
-    const key = aliasKey(specifier)
-    const target = key ? live.alias[key] + specifier.slice(key.length) : specifier
-    return isPathSpecifier(target)
-      ? isInstalled(path.resolve(key ? base : resolveDir, target))
-      : isInstalled(packageDirOf(resolveDir, packageName(target)))
+  const trustPath = target => {
+    if (isAllowed(target)) return
+    const real = realpathOf(fileFor(target))
+    if (real) callerRoots.add(real)
+  }
+
+  const trustPackageOf = ({ path: specifier, resolveDir }) => {
+    const dir = packageDirOf(resolveDir, packageName(specifier))
+    const real = realpathOf(dir)
+    if (real) callerRoots.add(real)
+    return real !== undefined
+  }
+
+  const trustedImports = new Set()
+
+  const trustSubpathImports = resolveDir => {
+    const dir = findManifestDir(resolveDir)
+    if (trustedImports.has(dir)) return
+    trustedImports.add(dir)
+    for (const target of stringLeaves(manifestImports(dir))) {
+      const [fixed] = target.split('*')
+      if (fixed.startsWith('.')) trustPath(path.resolve(dir, fixed))
+      else if (fixed) trustPackageOf({ path: fixed, resolveDir: dir })
+    }
   }
 
   const leavesInstall = ({ path: specifier, resolveDir }) =>
@@ -261,7 +326,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     setup (build) {
       live = build.initialOptions
 
-      const resolveForCaller = async args => {
+      const resolveUnfound = async args => {
         const resolved = await build.resolve(args.path, {
           importer: args.importer,
           kind: args.kind,
@@ -271,8 +336,17 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
           pluginData: new CallerResolve(args.pluginData)
         })
         if (resolved.errors.length) return
-        if (!entersInstall(args)) trust(resolved)
+        trust(resolved)
         return resolved
+      }
+
+      const trustCallerImport = args => {
+        if (isAliased(args.path)) return
+        if (args.path.startsWith('#')) return trustSubpathImports(args.resolveDir)
+        if (isPathSpecifier(args.path)) {
+          return trustPath(path.resolve(args.resolveDir, withoutSuffix(args.path)))
+        }
+        if (!trustPackageOf(args)) return resolveUnfound(args)
       }
 
       build.onResolve({ filter: /.*/ }, args => {
@@ -284,7 +358,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
           }
         }
         if (isExternal(args.path)) return
-        if (!fromEntry && isCallerImport(args)) return resolveForCaller(args)
+        if (!fromEntry && isCallerImport(args)) return trustCallerImport(args)
         if (leavesInstall(args)) return refuse(`Dependency '${args.path}'`)
       })
 
@@ -292,7 +366,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
         isAllowed(args.path) ? undefined : refuseImport()
       )
 
-      build.onLoad({ filter: MISCASED_MODULES, namespace: 'file' }, args =>
+      build.onLoad({ filter: UNVERIFIABLE_PATH, namespace: 'file' }, args =>
         isInstalled(args.path) ? refuseImport() : undefined
       )
 
@@ -306,15 +380,29 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     }
   }
 
+  const isOutsideFile = (label, realpathOfFile) => {
+    const files = labelledPaths(label).map(spelling => path.resolve(base, spelling))
+    if (files.some(file => VIRTUAL_SEGMENT.test(file))) return true
+    let found = false
+    for (const file of files) {
+      if (file === entry || callerFiles.has(file)) {
+        found = true
+        continue
+      }
+      const real = realpathOfFile(file)
+      if (!real || !isFile(real)) continue
+      if (!isAllowed(real)) return true
+      found = true
+    }
+    return !found
+  }
+
   const quotesHostFile = ({ location, notes = [] }) =>
     [location, ...notes.map(note => note.location)].some(quoted => {
       if (!quoted || SYNTHETIC_INPUT.test(quoted.file)) return false
-      const file = path.resolve(base, quoted.file)
-      if (VIRTUAL_SEGMENT.test(file)) return true
-      const isTsconfig = options.tsconfig && file === path.resolve(base, options.tsconfig)
-      if (file === entry || isTsconfig || callerFiles.has(file)) return false
-      const real = realpathOf(file)
-      return real === undefined || !isAllowed(real)
+      const isTsconfig =
+        options.tsconfig && path.resolve(base, quoted.file) === path.resolve(base, options.tsconfig)
+      return !isTsconfig && isOutsideFile(quoted.file, realpathOf)
     })
 
   const failure = () => {
@@ -327,17 +415,12 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     throw messages.some(quotesHostFile) ? failure() : error
   }
 
-  const loadedFromOutside = realpathOfFile => input => {
-    if (SYNTHETIC_INPUT.test(input)) return false
-    const file = path.resolve(base, input)
-    if (file === entry || callerFiles.has(file)) return false
-    const real = realpathOfFile(file)
-    return VIRTUAL_SEGMENT.test(file) || real === undefined || !isAllowed(real)
-  }
-
   const verify = result => {
-    const inputs = Object.keys(result.metafile.inputs)
-    if (inputs.some(loadedFromOutside(createRealpathOfFile()))) throw failure()
+    const realpathOfFile = createRealpathOfFile()
+    const outside = Object.keys(result.metafile.inputs).some(
+      input => !SYNTHETIC_INPUT.test(input) && isOutsideFile(input, realpathOfFile)
+    )
+    if (outside) throw failure()
     return result
   }
 

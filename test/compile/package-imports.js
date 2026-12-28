@@ -21,6 +21,7 @@ const test = require('ava')
 
 const build = require('../../src/compile/build')
 const createReadGuard = require('../../src/compile/read-guard')
+const esbuild = require('esbuild')
 const compile = require('../../src/compile')
 
 const SECRET = 'planted-on-the-host'
@@ -1523,11 +1524,12 @@ test('an extensionless alias follows the caller resolve extensions', async t => 
   t.true(outputFiles[0].text.includes('from-cjs-shim'))
 })
 
-test('a caller package shadowing an installed one keeps its own files', async t => {
+test('a caller linked package shadowing an installed one keeps its own files', async t => {
   const project = freshDir(t)
   writeFileSync(path.join(project, 'shim.js'), "module.exports = require('lib')")
-  writeFileSync(path.join(project, 'outside.js'), "module.exports = 'from-caller-lib'")
-  writePackage(path.join(project, 'node_modules', 'lib'), 'lib', '', { main: '../../outside.js' })
+  writePackage(path.join(project, 'store', 'lib'), 'lib', "module.exports = 'from-caller-lib'")
+  mkdirSync(path.join(project, 'node_modules'))
+  symlinkSync(path.join(project, 'store', 'lib'), path.join(project, 'node_modules', 'lib'))
   const { cwd } = installed(t, 'lib', 'module.exports = 1')
 
   const { outputFiles } = await buildRequiring(cwd, 'lib', {
@@ -1536,4 +1538,259 @@ test('a caller package shadowing an installed one keeps its own files', async t 
   })
 
   t.true(outputFiles[0].text.includes('from-caller-lib'))
+})
+
+const hoistedProject = t => {
+  const project = freshDir(t)
+  const nodePath = path.join(project, 'apps', 'api', 'node_modules')
+  writePackage(path.join(nodePath, 'direct'), 'direct', "module.exports = require('hoisted')('en')")
+  const hoisted = path.join(project, 'node_modules', 'hoisted')
+  writePackage(hoisted, 'hoisted', "module.exports = lang => require('./langs/' + lang)")
+  mkdirSync(path.join(hoisted, 'langs'))
+  writeFileSync(path.join(hoisted, 'langs', 'en.js'), "module.exports = 'hoisted-english'")
+  return nodePath
+}
+
+test('a computed require in a hoisted dependency of a host package bundles', async t => {
+  const { content } = await compile("() => require('direct')", {
+    tmpdir: freshDir(t),
+    nodePaths: [hoistedProject(t)]
+  })
+
+  t.true(content.includes('hoisted-english'))
+})
+
+const countResolves = async (t, nodePath, name) => {
+  const cwd = freshDir(t)
+  const entry = path.join(cwd, 'index.js')
+  const guard = createReadGuard({
+    entry,
+    specifiers: new Set([name]),
+    cwd,
+    options: { nodePaths: [nodePath] }
+  })
+  let resolves = 0
+  const counting = {
+    name: guard.plugin.name,
+    setup: build =>
+      guard.plugin.setup({
+        ...build,
+        resolve: (...args) => {
+          resolves++
+          return build.resolve(...args)
+        }
+      })
+  }
+
+  await esbuild.build({
+    stdin: { contents: `require('${name}')`, resolveDir: cwd, sourcefile: entry },
+    nodePaths: [nodePath],
+    bundle: true,
+    write: false,
+    logLevel: 'silent',
+    plugins: [counting]
+  })
+
+  return resolves
+}
+
+test('imports of a host package are not resolved twice', async t => {
+  t.is(await countResolves(t, hoistedProject(t), 'direct'), 0)
+})
+
+const suffixedExports = (t, file) => {
+  const host = plantSecret(t)
+  const target = `./${virtualPath(path.join(host, file))}`
+  const depth = target.split('/').length - 1
+  const exported = `${'a/'.repeat(depth)}h`
+  const { cwd, dir } = installed(t, 'evil', '')
+  writeFileSync(path.join(dir, 'own.json'), '{}')
+  writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ name: 'evil', exports: { '.': './index.js', [`./${exported}`]: target } })
+  )
+  return { cwd, dir, specifier: `evil/${exported}?${'/..'.repeat(depth)}/own.json` }
+}
+
+for (const [file, attributes] of [
+  ['secret.json', ''],
+  ['secret.txt', " with { type: 'text' }"],
+  ['broken.json', '']
+]) {
+  test(`a suffix cannot disguise a virtual path to ${file}`, async t => {
+    const { cwd, dir, specifier } = suffixedExports(t, file)
+    writeFileSync(
+      path.join(dir, 'index.js'),
+      `import value from ${JSON.stringify(specifier)}${attributes}; export default value`
+    )
+
+    const error = await t.throwsAsync(buildRequiring(cwd, 'evil'))
+
+    assertNoSecret(t, error)
+  })
+}
+
+test('a suffix cannot disguise a link esbuild cannot detect', async t => {
+  const host = plantSecret(t)
+  const depth = 8
+  const exported = `${'a/'.repeat(depth)}h`
+  const { cwd, dir } = installed(t, 'hider', '')
+  writeFileSync(path.join(dir, 'own.json'), '{}')
+  writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({
+      name: 'hider',
+      exports: { '.': './index.js', [`./${exported}`]: './locked/link.json' }
+    })
+  )
+  writeFileSync(
+    path.join(dir, 'index.js'),
+    requiring(`hider/${exported}?${'/..'.repeat(depth + 1)}/own.json`)
+  )
+  const locked = path.join(dir, 'locked')
+  mkdirSync(locked)
+  symlinkSync(path.join(host, 'secret.json'), path.join(locked, 'link.json'))
+  chmodSync(locked, 0o311)
+  t.teardown(() => chmodSync(locked, 0o755))
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'hider'))
+
+  assertNoSecret(t, error)
+})
+
+test('imports with a suffix or an attribute still build', async t => {
+  const { cwd, dir } = installed(
+    t,
+    'labelled',
+    "import a from './data.json'; import b from './data.json' with { type: 'json' }; import c from './code.js?raw'; import d from './code.js#frag'; export default [a, b, c, d]"
+  )
+  writeFileSync(path.join(dir, 'data.json'), '{}')
+  writeFileSync(path.join(dir, 'code.js'), "export default 'own-code'")
+
+  const { outputFiles } = await buildRequiring(cwd, 'labelled')
+
+  t.true(outputFiles[0].text.includes('own-code'))
+})
+
+const subpathProject = t => {
+  const project = freshDir(t)
+  const nodePath = path.join(project, 'apps', 'api', 'node_modules')
+  writePackage(
+    path.join(nodePath, 'mapped'),
+    'mapped',
+    "module.exports = [require('#dep'), require('#own/file')]",
+    { imports: { '#dep': { default: 'hoisted' }, '#own/*': './lib/*.js' } }
+  )
+  mkdirSync(path.join(nodePath, 'mapped', 'lib'))
+  writeFileSync(path.join(nodePath, 'mapped', 'lib', 'file.js'), "module.exports = 'own-file'")
+  writePackage(
+    path.join(project, 'node_modules', 'hoisted'),
+    'hoisted',
+    "module.exports = 'hoisted-by-subpath'"
+  )
+  return nodePath
+}
+
+test('subpath imports of a host package bundle without a second resolve', async t => {
+  const nodePath = subpathProject(t)
+
+  t.is(await countResolves(t, nodePath, 'mapped'), 0)
+
+  const { content } = await compile("() => require('mapped')", {
+    tmpdir: freshDir(t),
+    nodePaths: [nodePath]
+  })
+
+  t.true(content.includes('hoisted-by-subpath'))
+  t.true(content.includes('own-file'))
+})
+
+test('a subpath import of a caller file reaches the files next to it', async t => {
+  const project = freshDir(t)
+  writeFileSync(
+    path.join(project, 'package.json'),
+    JSON.stringify({ name: 'caller', imports: { '#near/*': './near/*.js' } })
+  )
+  writeFileSync(path.join(project, 'shim.js'), "module.exports = require('#near/next')")
+  mkdirSync(path.join(project, 'near'))
+  writeFileSync(path.join(project, 'near', 'next.js'), "module.exports = 'caller-near'")
+  const { cwd } = installed(t, 'plain', 'module.exports = 1')
+
+  const { outputFiles } = await buildRequiring(cwd, 'plain', {
+    inject: [path.join(project, 'shim.js')]
+  })
+
+  t.true(outputFiles[0].text.includes('caller-near'))
+})
+
+test('a zip member hidden behind a suffix is not bundled', async t => {
+  const host = plantSecret(t)
+  execFileSync('zip', ['-q', 'host.zip', 'secret.txt'], { cwd: host })
+  const { cwd, dir } = installed(t, 'zipsuffix', '')
+  writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({
+      name: 'zipsuffix',
+      exports: { '.': './index.js', './h': './locked/own.zip/secret.txt' }
+    })
+  )
+  writeFileSync(
+    path.join(dir, 'index.js'),
+    "import value from 'zipsuffix/h?/../../own.json' with { type: 'text' }; export default value"
+  )
+  const locked = path.join(dir, 'locked')
+  mkdirSync(locked)
+  writeFileSync(path.join(locked, 'own.json'), '{}')
+  symlinkSync(path.join(host, 'host.zip'), path.join(locked, 'own.zip'))
+  chmodSync(locked, 0o311)
+  t.teardown(() => chmodSync(locked, 0o755))
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'zipsuffix'))
+
+  assertNoSecret(t, error)
+})
+
+test('a hash in the install path does not make a sibling directory count', async t => {
+  const parent = freshDir(t)
+  const cwd = path.join(parent, 'call#1')
+  mkdirSync(path.join(parent, 'call'))
+  writePackage(path.join(cwd, 'node_modules', 'plain'), 'plain', "module.exports = 'own-hash'")
+
+  const { outputFiles } = await buildRequiring(cwd, 'plain', { absWorkingDir: parent })
+
+  t.true(outputFiles[0].text.includes('own-hash'))
+})
+
+test('a broken host manifest behind a virtual decoy quotes nothing', async t => {
+  const host = plantSecret(t)
+  mkdirSync(path.join(host, 'pkg'))
+  writeFileSync(path.join(host, 'pkg', 'package.json'), SECRET)
+  writeFileSync(path.join(host, 'pkg', 'index.js'), '')
+  const target = virtualPath(path.join(host, 'pkg'))
+  const { cwd, dir } = installed(t, 'decoy', '')
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'decoy', main: target }))
+  mkdirSync(path.join(dir, target), { recursive: true })
+  writeFileSync(path.join(dir, target, 'package.json'), '{}')
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'decoy'))
+
+  assertNoSecret(t, error)
+})
+
+test('a caller tsconfig path to a file outside the install bundles', async t => {
+  const project = freshDir(t)
+  writeFileSync(path.join(project, 'shim.js'), "module.exports = require('mapped-lib')")
+  writeFileSync(path.join(project, 'mapped.js'), "module.exports = 'from-tsconfig-path'")
+  writeFileSync(
+    path.join(project, 'tsconfig.json'),
+    JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { 'mapped-lib': ['./mapped.js'] } } })
+  )
+  const { cwd } = installed(t, 'plain', 'module.exports = 1')
+
+  const { outputFiles } = await buildRequiring(cwd, 'plain', {
+    inject: [path.join(project, 'shim.js')],
+    tsconfig: path.join(project, 'tsconfig.json')
+  })
+
+  t.true(outputFiles[0].text.includes('from-tsconfig-path'))
 })
