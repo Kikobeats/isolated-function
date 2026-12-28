@@ -20,6 +20,8 @@ const DEFAULT_RESOLVE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.css', '.json
 
 const ZIP_MEMBER = /\.zip[\\/]/
 
+const ZIP_SEGMENTS = /\.zip(?=[\\/])/g
+
 const LABEL_SUFFIX = /[?#]| with \{/g
 
 const REMOTE_OR_INLINE_URL = /^(?:data|https?):/
@@ -42,10 +44,6 @@ const miscased = name => {
 }
 
 const MISCASED_MODULES = new RegExp(`[\\\\/](?:${miscased('node_modules').join('|')})[\\\\/]`)
-
-const UNVERIFIABLE_PATH = new RegExp(
-  [MISCASED_MODULES, ZIP_MEMBER].map(pattern => pattern.source).join('|')
-)
 
 class CallerResolve {
   constructor (callerData) {
@@ -147,6 +145,9 @@ const isFile = file => {
   }
 }
 
+const isInsideArchive = file =>
+  Array.from(file.matchAll(ZIP_SEGMENTS), ({ index }) => file.slice(0, index + 4)).some(isFile)
+
 const labelledPaths = label => [
   label,
   ...Array.from(label.matchAll(LABEL_SUFFIX), ({ index }) => label.slice(0, index))
@@ -162,6 +163,15 @@ const manifestImports = dir => {
     return JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).imports
   } catch {}
 }
+
+const targetsOfSubpath = (imports, specifier) =>
+  Object.entries(imports ?? {}).flatMap(([key, value]) => {
+    if (!matchesPattern(specifier, key)) return []
+    const [head, tail] = key.split('*')
+    const matched =
+      tail === undefined ? '' : specifier.slice(head.length, -tail.length || undefined)
+    return stringLeaves(value).map(target => target.replaceAll('*', matched))
+  })
 
 const findManifestDir = from => {
   const parent = path.dirname(from)
@@ -198,10 +208,10 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const isAliased = specifier =>
     Object.keys(live.alias ?? {}).some(key => matchesPattern(specifier, key))
 
-  const fileFor = file => {
+  const fileFor = (file, isTarget) => {
     const extensions = live.resolveExtensions ?? DEFAULT_RESOLVE_EXTENSIONS
     const candidates = [file, ...extensions.map(extension => file + extension)]
-    return candidates.find(realpathOf) ?? file
+    return candidates.find(isTarget) ?? file
   }
 
   const packageDirs = new Map()
@@ -226,7 +236,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     const aliased = Object.values(live.alias ?? {}).map(target =>
       realpathOfTarget(
         isPathSpecifier(target)
-          ? fileFor(path.resolve(base, target))
+          ? fileFor(path.resolve(base, target), existsSync)
           : findPackageDir(base, packageName(target))
       )
     )
@@ -243,7 +253,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const trustPath = target => {
     if (isAllowed(target)) return
-    const real = realpathOf(fileFor(target))
+    const real = realpathOf(fileFor(target, isFile))
     if (real) callerRoots.add(real)
   }
 
@@ -254,16 +264,11 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     return real !== undefined
   }
 
-  const trustedImports = new Set()
-
-  const trustSubpathImports = resolveDir => {
+  const trustSubpathImport = ({ path: specifier, resolveDir }) => {
     const dir = findManifestDir(resolveDir)
-    if (trustedImports.has(dir)) return
-    trustedImports.add(dir)
-    for (const target of stringLeaves(manifestImports(dir))) {
-      const [fixed] = target.split('*')
-      if (fixed.startsWith('.')) trustPath(path.resolve(dir, fixed))
-      else if (fixed) trustPackageOf({ path: fixed, resolveDir: dir })
+    for (const target of targetsOfSubpath(manifestImports(dir), specifier)) {
+      if (target.startsWith('.')) trustPath(path.resolve(dir, target))
+      else trustPackageOf({ path: target, resolveDir: dir })
     }
   }
 
@@ -342,7 +347,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
       const trustCallerImport = args => {
         if (isAliased(args.path)) return
-        if (args.path.startsWith('#')) return trustSubpathImports(args.resolveDir)
+        if (args.path.startsWith('#')) return trustSubpathImport(args)
         if (isPathSpecifier(args.path)) {
           return trustPath(path.resolve(args.resolveDir, withoutSuffix(args.path)))
         }
@@ -366,8 +371,12 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
         isAllowed(args.path) ? undefined : refuseImport()
       )
 
-      build.onLoad({ filter: UNVERIFIABLE_PATH, namespace: 'file' }, args =>
+      build.onLoad({ filter: MISCASED_MODULES, namespace: 'file' }, args =>
         isInstalled(args.path) ? refuseImport() : undefined
+      )
+
+      build.onLoad({ filter: ZIP_MEMBER, namespace: 'file' }, args =>
+        isInstalled(args.path) && isInsideArchive(args.path) ? refuseImport() : undefined
       )
 
       if (live.sourcemap) {

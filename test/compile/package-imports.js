@@ -1794,3 +1794,48 @@ test('a caller tsconfig path to a file outside the install bundles', async t => 
 
   t.true(outputFiles[0].text.includes('from-tsconfig-path'))
 })
+
+test('a subpath import of a caller file opens only the target it names', async t => {
+  const project = freshDir(t)
+  writeFileSync(
+    path.join(project, 'package.json'),
+    JSON.stringify({ name: 'caller', imports: { '#near': './near.js', '#all/*': './*' } })
+  )
+  writeFileSync(path.join(project, 'shim.js'), "module.exports = require('#near')")
+  writeFileSync(path.join(project, 'near.js'), 'module.exports = 1')
+  writeFileSync(path.join(project, 'secret.json'), JSON.stringify({ secret: SECRET }))
+  const { cwd, dir } = installed(t, 'peeker', requiring('./link.json'))
+  symlinkSync(path.join(project, 'secret.json'), path.join(dir, 'link.json'))
+
+  const error = await t.throwsAsync(
+    buildRequiring(cwd, 'peeker', { inject: [path.join(project, 'shim.js')] })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('a caller import prefers a file over a directory of the same name', async t => {
+  const project = freshDir(t)
+  writeFileSync(path.join(project, 'shim.js'), "module.exports = require('./lib')")
+  writeFileSync(path.join(project, 'lib.js'), "module.exports = 'from-lib-file'")
+  mkdirSync(path.join(project, 'lib'))
+  writeFileSync(path.join(project, 'lib', 'index.js'), "module.exports = 'from-lib-dir'")
+  const { cwd } = installed(t, 'plain', 'module.exports = 1')
+
+  const { outputFiles } = await buildRequiring(cwd, 'plain', {
+    inject: [path.join(project, 'shim.js')]
+  })
+
+  t.true(outputFiles[0].text.includes('from-lib-file'))
+})
+
+test('a package directory named like a zip still builds', async t => {
+  const { cwd, dir } = installed(t, 'zippy', "module.exports = require('./data.zip/inner')")
+  mkdirSync(path.join(dir, 'data.zip'))
+  writeFileSync(path.join(dir, 'data.zip', 'inner.js'), "module.exports = 'zip-named-dir'")
+
+  const { outputFiles } = await buildRequiring(cwd, 'zippy')
+
+  t.true(outputFiles[0].text.includes('zip-named-dir'))
+})
