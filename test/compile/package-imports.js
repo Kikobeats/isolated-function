@@ -604,3 +604,279 @@ test('a failed build prints nothing on stderr', t => {
 
   t.is(stderr, '')
 })
+
+test('a package imported under two versions cannot reach a host file through its alias', async t => {
+  const host = plantSecret(t)
+  const cwd = freshDir(t)
+  const dir = path.join(cwd, 'node_modules', 'aliased')
+  writePackage(dir, 'aliased', '', { main: climbTo(path.join(host, 'secret.json')) })
+
+  for (const esbuild of [
+    { alias: { shim: dir } },
+    { alias: { shim: 'aliased' }, absWorkingDir: cwd },
+    { alias: { shim: './node_modules/aliased' }, absWorkingDir: cwd }
+  ]) {
+    const error = await t.throwsAsync(
+      build({ content: "module.exports = () => require('shim')", cwd, esbuild })
+    )
+    t.regex(error.message, OUTSIDE)
+    assertNoSecret(t, error)
+  }
+})
+
+test('a caller file cannot reach a host file through an installed package', async t => {
+  const host = plantSecret(t)
+  const cwd = freshDir(t)
+  const dir = path.join(cwd, 'node_modules', 'escaping')
+  writePackage(dir, 'escaping', '', { main: climbTo(path.join(host, 'secret.json')) })
+  const inject = path.join(freshDir(t), 'inject.js')
+  writeFileSync(inject, requiring(dir))
+
+  const error = await t.throwsAsync(
+    build({ content: 'module.exports = 1', cwd, esbuild: { inject: [inject] } })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('an alias to a host package bundles it and its dependencies', async t => {
+  const project = freshDir(t)
+  const modules = path.join(project, 'node_modules')
+  writePackage(path.join(modules, 'host-pkg'), 'host-pkg', "module.exports = require('host-dep')")
+  writePackage(path.join(modules, 'host-dep'), 'host-dep', "module.exports = 'from-host-dep'")
+  const { cwd } = installed(t, 'uses-shim', requiring('shim'))
+
+  const { outputFiles } = await buildRequiring(cwd, 'uses-shim', {
+    absWorkingDir: project,
+    alias: { shim: 'host-pkg' }
+  })
+
+  t.true(outputFiles[0].text.includes('from-host-dep'))
+})
+
+test('a nodePaths package linked from a store bundles with its hoisted dependencies', async t => {
+  const root = freshDir(t)
+  const store = path.join(root, 'store')
+  writePackage(
+    path.join(store, 'linked'),
+    'linked',
+    "module.exports = [require('hoisted'), require('./own')]"
+  )
+  writeFileSync(path.join(store, 'linked', 'own.js'), "module.exports = 'from-own'")
+  writePackage(
+    path.join(root, 'node_modules', 'hoisted'),
+    'hoisted',
+    "module.exports = 'from-hoisted'"
+  )
+  const shared = path.join(root, 'shared')
+  mkdirSync(shared)
+  symlinkSync(path.join(store, 'linked'), path.join(shared, 'linked'), 'dir')
+  writePackage(path.join(shared, 'flat'), 'flat', "module.exports = require('hoisted')")
+  const { cwd } = installed(
+    t,
+    'uses-linked',
+    "module.exports = [require('linked'), require('flat')]"
+  )
+
+  const { outputFiles } = await build({
+    content: "module.exports = () => require('uses-linked')",
+    cwd,
+    nodePaths: [shared]
+  })
+
+  t.true(outputFiles[0].text.includes('from-hoisted'))
+  t.true(outputFiles[0].text.includes('from-own'))
+})
+
+test('an external pattern is left to the runtime without being read', async t => {
+  const { cwd } = installed(
+    t,
+    'layered',
+    "module.exports = [require('/opt/layer/a'), require('./native.node')]"
+  )
+
+  const { outputFiles } = await buildRequiring(cwd, 'layered', {
+    external: ['/opt/layer/*', '*.node']
+  })
+
+  t.true(outputFiles[0].text.includes('/opt/layer/a'))
+})
+
+test('a data or http specifier with .. is not treated as a path', async t => {
+  const { cwd } = installed(
+    t,
+    'urls',
+    "require('data:text/javascript,0//../../..'); require('https://host.test/../../..')"
+  )
+
+  await t.notThrowsAsync(buildRequiring(cwd, 'urls'))
+})
+
+test('a caller plugin that changes nodePaths is honored', async t => {
+  const shared = freshDir(t)
+  writePackage(path.join(shared, 'late'), 'late', "module.exports = 'from-late'")
+  const { cwd } = installed(t, 'uses-late', requiring('late'))
+  const plugin = {
+    name: 'adds-node-paths',
+    setup: build => {
+      build.initialOptions.nodePaths = [shared]
+    }
+  }
+
+  const { outputFiles } = await buildRequiring(cwd, 'uses-late', { plugins: [plugin] })
+
+  t.true(outputFiles[0].text.includes('from-late'))
+})
+
+test('files a caller plugin loads with contents import from their own directory', async t => {
+  const callerDir = freshDir(t)
+  writeFileSync(path.join(callerDir, 'helper.js'), "module.exports = 'caller-helper'")
+  const { cwd } = installed(t, 'transformed', '')
+  const plugin = {
+    name: 'contents',
+    setup: build =>
+      build.onLoad({ filter: /transformed[\\/]index\.js$/ }, () => ({
+        contents: "module.exports = require('./helper')",
+        resolveDir: callerDir
+      }))
+  }
+
+  const { outputFiles } = await build({
+    content: "module.exports = () => require('transformed')",
+    cwd,
+    esbuild: { plugins: [plugin] }
+  })
+
+  t.true(outputFiles[0].text.includes('caller-helper'))
+})
+
+test('an absWorkingDir given through a link still redacts host quotes', async t => {
+  const host = plantSecret(t)
+  writeFileSync(path.join(host, 'secret.txt'), SECRET)
+  const real = freshDir(t)
+  const linked = path.join(freshDir(t), 'current')
+  symlinkSync(real, linked, 'dir')
+  const dir = path.join(real, 'node_modules', 'quoter')
+  writePackage(dir, 'quoter', requiring('./sub'))
+  mkdirSync(path.join(dir, 'sub'))
+  symlinkSync(path.join(host, 'secret.txt'), path.join(dir, 'sub', 'package.json'))
+
+  const error = await t.throwsAsync(buildRequiring(real, 'quoter', { absWorkingDir: linked }))
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+const HOST_MAP = JSON.stringify({
+  version: 3,
+  sources: [SECRET],
+  names: [SECRET],
+  mappings: 'AAAA'
+})
+
+for (const [title, urlOf] of [
+  ['a relative path', host => climbTo(path.join(host, 'app.js.map'))],
+  ['a file URL', host => `file://${path.join(host, 'app.js.map')}`],
+  [
+    'a link',
+    (host, dir) => {
+      symlinkSync(path.join(host, 'app.js.map'), path.join(dir, 'own.map'))
+      return 'own.map'
+    }
+  ],
+  ['a missing path', host => climbTo(path.join(host, 'missing.map'))]
+]) {
+  test(`a source map outside the install directory by ${title} is refused`, async t => {
+    const host = plantSecret(t)
+    writeFileSync(path.join(host, 'app.js.map'), HOST_MAP)
+    const { cwd, dir } = installed(t, 'mapping', '')
+    writeFileSync(
+      path.join(dir, 'index.js'),
+      `module.exports = 1\n//# sourceMappingURL=${urlOf(host, dir)}`
+    )
+
+    const error = await t.throwsAsync(buildRequiring(cwd, 'mapping', { sourcemap: 'inline' }))
+
+    t.regex(error.message, OUTSIDE)
+    assertNoSecret(t, error)
+  })
+}
+
+test('a source map shipped inside a package still builds', async t => {
+  const { cwd, dir } = installed(
+    t,
+    'mapped-own',
+    'module.exports = 1\n//# sourceMappingURL=index.js.map'
+  )
+  writeFileSync(path.join(dir, 'index.js.map'), HOST_MAP)
+
+  await t.notThrowsAsync(buildRequiring(cwd, 'mapped-own', { sourcemap: 'inline' }))
+})
+
+test('a package tsconfig reached through a miscased node_modules is not read', async t => {
+  const { cwd, dir } = installed(t, 'miscased', requiring('../../NODE_MODULES/miscased/own'))
+  writeFileSync(path.join(dir, 'own.js'), 'module.exports = 1')
+
+  await t.throwsAsync(buildRequiring(cwd, 'miscased'), { message: OUTSIDE })
+})
+
+test('the caller tsconfig is not bundled by a package', async t => {
+  const tsconfig = path.join(freshDir(t), 'tsconfig.json')
+  writeFileSync(tsconfig, JSON.stringify({ secret: SECRET }))
+  const { cwd, dir } = installed(t, 'reads-config', '')
+  symlinkSync(tsconfig, path.join(dir, 'index.json'))
+  writeFileSync(path.join(dir, 'index.js'), requiring('./index.json'))
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'reads-config', { tsconfig }))
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('a suffix cannot smuggle a host path past the path check', async t => {
+  const host = plantSecret(t)
+  const messages = await Promise.all(
+    ['secret.json', 'missing.json'].map(async file => {
+      const cwd = freshDir(t)
+      const smuggled = `${path.join(host, file)}?/${'../'.repeat(32)}${cwd.slice(1)}/x`
+      writePackage(path.join(cwd, 'node_modules', 'suffix'), 'suffix', requiring(smuggled))
+      const error = await t.throwsAsync(buildRequiring(cwd, 'suffix'))
+      return error.errors[0].text.split(host)[0]
+    })
+  )
+
+  t.is(messages[0], messages[1])
+})
+
+test('a source map with a percent sign in its name still builds', async t => {
+  const { cwd, dir } = installed(t, 'percent', 'module.exports = 1\n//# sourceMappingURL=100%.map')
+  writeFileSync(path.join(dir, '100%.map'), HOST_MAP)
+
+  await t.notThrowsAsync(buildRequiring(cwd, 'percent', { sourcemap: 'inline' }))
+})
+
+test('an alias to a directory does not expose a file named after it', async t => {
+  const host = plantSecret(t)
+  mkdirSync(path.join(host, 'secret'))
+  const { cwd, dir } = installed(t, 'sibling', requiring('./link.json'))
+  symlinkSync(path.join(host, 'secret.json'), path.join(dir, 'link.json'))
+
+  const error = await t.throwsAsync(
+    buildRequiring(cwd, 'sibling', { alias: { scope: path.join(host, 'secret') } })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('an alias given without an extension reaches its file', async t => {
+  const shim = callerModule(t)
+  const { cwd } = installed(t, 'uses-bare-shim', requiring('shim'))
+
+  const { outputFiles } = await buildRequiring(cwd, 'uses-bare-shim', {
+    alias: { shim: shim.slice(0, -'.js'.length) }
+  })
+
+  t.true(outputFiles[0].text.includes('caller-next'))
+})
