@@ -2511,13 +2511,14 @@ test('an install directory holding a line separator keeps the guard', async t =>
 })
 
 test('a package injected by name is resolved as a package', async t => {
-  const { cwd, dir } = installed(t, 'shim-pkg', '')
-  writeFileSync(path.join(dir, 'index.js'), "export const injected = 'injected-package'")
+  const caller = freshDir(t)
+  const dir = path.join(caller, 'node_modules', 'shim-pkg')
+  writePackage(dir, 'shim-pkg', "export const injected = 'injected-package'")
 
   const { outputFiles } = await build({
     content: 'module.exports = injected',
-    cwd,
-    esbuild: { absWorkingDir: cwd, inject: ['shim-pkg'] }
+    cwd: freshDir(t),
+    esbuild: { absWorkingDir: caller, inject: ['shim-pkg'] }
   })
 
   t.true(outputFiles[0].text.includes('injected-package'))
