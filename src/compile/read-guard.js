@@ -11,7 +11,7 @@ const SOURCE_MAP_COMMENT = /\/([/*])[#@][ \t]*sourceMappingURL=(?=([^ \t\n\v\f\r
 
 const PLAIN_RELATIVE_PATH = /^(?:[\w.@+~!(),-]+\/)*[\w.@+~!(),-]+(?:\?[\w.=&-]*)?$/
 
-const LEAVES_ITS_DIRECTORY = /[/\\:]/
+const HAS_SEPARATOR_OR_SCHEME = /[/\\:]/
 
 const VIRTUAL_SEGMENT = /(?:^|[\\/])(?:__virtual__|\$\$virtual)(?:[\\/]|$)/
 
@@ -47,10 +47,11 @@ const dataUrlSource = url => {
   return Buffer.concat(bytes).toString()
 }
 
-const isMiscasedModules = segment =>
+const isMiscasedNodeModules = segment =>
   segment !== 'node_modules' && segment.toUpperCase() === 'NODE_MODULES'
 
-const goesThroughMiscasedModules = file => file.split(/[\\/]/).slice(0, -1).some(isMiscasedModules)
+const goesThroughMiscasedNodeModules = file =>
+  file.split(/[\\/]/).slice(0, -1).some(isMiscasedNodeModules)
 
 const isRuntimeModule = specifier => specifier.startsWith('node:') || isBuiltinModule(specifier)
 
@@ -286,7 +287,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     if (REMOTE_OR_INLINE_URL.test(url)) return false
     const decoded = percentDecoded(url)
     if (decoded === undefined || VIRTUAL_SEGMENT.test(decoded)) return true
-    if (LEAVES_ITS_DIRECTORY.test(decoded) && !PLAIN_RELATIVE_PATH.test(decoded)) return true
+    if (HAS_SEPARATOR_OR_SCHEME.test(decoded) && !PLAIN_RELATIVE_PATH.test(decoded)) return true
     return [decoded, decoded.split(/[?#]/)[0]].some(
       candidate => !isAllowed(realpathOfTarget(path.resolve(dir, candidate)))
     )
@@ -340,7 +341,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
       build.onLoad({ filter: /.*/, namespace: 'file' }, ({ path: file }) => {
         if (!isAllowed(file)) outsideLoads.add(path.relative(base, file).split(path.sep).join('/'))
         if (!isInstalled(file)) return
-        if (goesThroughMiscasedModules(file) || archiveOf(file)) return refuseImport()
+        if (goesThroughMiscasedNodeModules(file) || archiveOf(file)) return refuseImport()
         if (callerFiles.has(file)) return
         return checkSourceMaps(() => readFileSync(file, 'utf8'), path.dirname(file))
       })
