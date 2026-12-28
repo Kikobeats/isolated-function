@@ -3204,3 +3204,43 @@ test('an alias naming a file is that file, not one with a second extension', asy
 
   t.true(outputFiles[0].text.includes('exact-file'))
 })
+
+test('a package alias subpath that names a directory keeps its files', async t => {
+  const app = freshDir(t)
+  const host = path.join(app, 'node_modules', 'configured')
+  writePackage(host, 'configured', 'module.exports = 1')
+  writeFileSync(path.join(host, 'config.js'), "module.exports = 'config-file'")
+  mkdirSync(path.join(host, 'config'))
+  writeFileSync(path.join(host, 'config', 'other.js'), "module.exports = 'config-other'")
+
+  const { outputFiles } = await build({
+    content: "module.exports = [require('cfg'), require('cfg/other')]",
+    cwd: freshDir(t),
+    esbuild: { absWorkingDir: app, alias: { cfg: 'configured/config' } }
+  })
+
+  t.true(outputFiles[0].text.includes('config-file'))
+  t.true(outputFiles[0].text.includes('config-other'))
+})
+
+test('a suffixed alias subpath builds', async t => {
+  const own = fileBesideDirectory(t)
+
+  const { outputFiles } = await build({
+    content: requiring('cfg/other.js?raw'),
+    cwd: freshDir(t),
+    esbuild: { alias: { cfg: path.join(own, 'config') } }
+  })
+
+  t.true(outputFiles[0].text.includes('config-other'))
+})
+
+test('an inline module whose text spells node_modules in another case builds', async t => {
+  const { cwd } = installed(
+    t,
+    'inline-cased',
+    requiring('data:text/javascript,module.exports="/NODE_MODULES/x"')
+  )
+
+  await t.notThrowsAsync(buildRequiring(cwd, 'inline-cased'))
+})

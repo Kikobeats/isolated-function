@@ -217,11 +217,13 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     return extensions.map(extension => file + extension).find(isFile) ?? file
   }
 
-  const aliasedPath = target => {
-    if (isPathSpecifier(target)) return aliasFile(path.resolve(base, target))
+  const unresolvedAliasPath = target => {
+    if (isPathSpecifier(target)) return path.resolve(base, target)
     const name = packageName(target)
-    return aliasFile(path.join(findPackageDir(base, name), target.slice(name.length)))
+    return path.join(findPackageDir(base, name), target.slice(name.length))
   }
+
+  const aliasedPath = target => aliasFile(unresolvedAliasPath(target))
 
   const exportedRoots = new Set()
 
@@ -266,9 +268,10 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const trustAliasedSubpath = specifier => {
     const key = aliasKeyOf(specifier)
-    if (!key || !isPathSpecifier(live.alias[key])) return
-    const directory = path.resolve(base, live.alias[key])
-    const file = realpathOfTarget(aliasFile(directory + specifier.slice(key.length)))
+    if (!key) return
+    const directory = unresolvedAliasPath(live.alias[key])
+    const subpath = withoutSuffix(specifier).slice(key.length)
+    const file = realpathOfTarget(aliasFile(directory + subpath))
     if (file.startsWith(asPrefix(realpathOfTarget(directory)))) aliasedSubpaths.add(file)
   }
 
@@ -300,7 +303,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const leavesInstall = ({ path: specifier, resolveDir }) =>
     VIRTUAL_SEGMENT.test(specifier) ||
-    goesThroughMiscasedNodeModules(specifier) ||
+    (!REMOTE_OR_INLINE_URL.test(specifier) && goesThroughMiscasedNodeModules(specifier)) ||
     [specifier, specifier.replaceAll('\\', '/')]
       .flatMap(spelling => [spelling, withoutSuffix(spelling)])
       .some(candidate =>
