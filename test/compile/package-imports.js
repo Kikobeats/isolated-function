@@ -2993,3 +2993,17 @@ caseInsensitiveTest('a source map named in another case is still checked', async
     message: OUTSIDE
   })
 })
+
+test('a warning in a file a caller file imports does not fail the build', async t => {
+  const host = freshDir(t)
+  writeFileSync(path.join(host, 'helper.js'), "module.exports = { a: 'first', a: 'helper-value' }")
+  writeFileSync(path.join(host, 'shim.js'), "export const injected = require('./helper')")
+
+  const { outputFiles } = await build({
+    content: 'module.exports = injected',
+    cwd: freshDir(t),
+    esbuild: { inject: [path.join(host, 'shim.js')] }
+  })
+
+  t.true(outputFiles[0].text.includes('helper-value'))
+})

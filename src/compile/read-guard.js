@@ -438,9 +438,9 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     realpathOfTarget(path.resolve(base, file)) ===
       realpathOfTarget(path.resolve(base, options.tsconfig))
 
-  const quotesHostFile = ({ location, notes = [] }) =>
+  const quotesHostFile = ({ location, notes = [] }, isHostsOwn = () => false) =>
     [location, ...notes.map(note => note.location)].some(quoted => {
-      if (!quoted || isVirtualLabel(quoted.file)) return false
+      if (!quoted || isVirtualLabel(quoted.file) || isHostsOwn(quoted.file)) return false
       const isCallerConfig = isTsconfig(quoted.file) && !outsideLoads.has(quoted.file)
       return !isCallerConfig && isOutsideFile(quoted.file, realpathOf)
     })
@@ -515,7 +515,10 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
       edges.some(edge => !edge.isHost && isOutsideTarget(edge.target)) ||
       inputs.some(globsOutside) ||
       inputs.some(({ label }) => isOutsideTarget(label) && !isHostsOwn(label))
-    if (outside || (result.warnings ?? []).some(quotesHostFile)) throw failure()
+    const warnsOfHostFile = (result.warnings ?? []).some(warning =>
+      quotesHostFile(warning, isHostsOwn)
+    )
+    if (outside || warnsOfHostFile) throw failure()
     return result
   }
 
