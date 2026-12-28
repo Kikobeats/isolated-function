@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### 0.3.7 (2026-12-28)
+
+
+### Bug Fixes
+
+* **compile:** refuse dependencies that install from the host's filesystem ([#115](https://github.com/Kikobeats/isolated-function/issues/115)) ([16fd9bb](https://github.com/Kikobeats/isolated-function/commit/16fd9bb22ff9d5bd193d2444abd0070045115c20))
+
 ### 0.3.6 (2026-12-27)
 
 
