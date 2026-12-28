@@ -1070,6 +1070,16 @@ for (const [title, write] of [
     }
   ],
   [
+    'a broken host file hidden behind a decoy',
+    (dir, host) => {
+      writeFileSync(path.join(host, 'broken.json'), SECRET)
+      writePackage(dir, 'virtual', '', { main: virtualPath(`${host}/broken.json`) })
+      const decoy = path.join(dir, virtualPath(`${host}/broken.json`))
+      mkdirSync(path.dirname(decoy), { recursive: true })
+      writeFileSync(decoy, '{}')
+    }
+  ],
+  [
     'a main field that leads to a broken host file',
     (dir, host) => {
       writeFileSync(path.join(host, 'broken.json'), SECRET)
@@ -1320,5 +1330,75 @@ for (const [link, twin] of [
     const error = await t.throwsAsync(buildRequiring(cwd, 'twins')).catch(() => {})
 
     assertNoSecret(t, error ?? {})
+  })
+}
+
+const backslashed = target => `./a\\${'..\\'.repeat(32)}${target.slice(1).replaceAll('/', '\\')}`
+
+test('a backslash path into a host zip quotes nothing and reveals no member', async t => {
+  const host = plantSecret(t)
+  execFileSync('zip', ['-q', 'host.zip', 'secret.txt'], { cwd: host })
+  const messages = await Promise.all(
+    ['secret.txt', 'missing.txt'].map(async file => {
+      const specifier = `${backslashed(path.join(host, 'host.zip'))}/${file}`
+      const { cwd, dir } = installed(
+        t,
+        'zipper',
+        `import token from ${JSON.stringify(specifier)} with { type: 'json' }`
+      )
+      mkdirSync(path.join(dir, 'a'))
+      const error = await t.throwsAsync(buildRequiring(cwd, 'zipper'))
+      assertNoSecret(t, error)
+      return error.errors[0].text.split('a\\')[0]
+    })
+  )
+
+  t.is(messages[0], messages[1])
+})
+
+test('a main field leading into a host zip quotes nothing', async t => {
+  const host = plantSecret(t)
+  writeFileSync(path.join(host, 'broken.json'), SECRET)
+  execFileSync('zip', ['-q', 'host.zip', 'broken.json'], { cwd: host })
+  const main = `${backslashed(path.join(host, 'host.zip')).slice(2)}/broken.json`
+  const { cwd, dir } = installed(t, 'zip-main', '')
+  mkdirSync(path.join(dir, 'a'))
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'zip-main', main }))
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'zip-main'))
+
+  assertNoSecret(t, error)
+})
+
+test('a missing import written in the snippet keeps its message', async t => {
+  const cwd = freshDir(t)
+
+  await t.throwsAsync(buildRequiring(cwd, 'not-installed-anywhere'), {
+    message: /not-installed-anywhere/
+  })
+})
+
+for (const [title, resolved] of [
+  ['in its own namespace', { path: 'generated', namespace: 'generated' }],
+  ['at a path that is not on disk', { path: path.join(tmpdir(), 'isolated-fn-not-on-disk.js') }]
+]) {
+  test(`a broken caller plugin module ${title} keeps its message`, async t => {
+    const plugin = {
+      name: 'broken',
+      setup (build) {
+        build.onResolve({ filter: /^generated$/ }, () => resolved)
+        build.onLoad(
+          { filter: /^generated$|not-on-disk/, namespace: resolved.namespace ?? 'file' },
+          () => ({
+            contents: 'const = broken_by_caller'
+          })
+        )
+      }
+    }
+    const { cwd } = installed(t, 'uses-generated', requiring('generated'))
+
+    const error = await t.throwsAsync(buildRequiring(cwd, 'uses-generated', { plugins: [plugin] }))
+
+    t.notRegex(error.message, OUTSIDE)
   })
 }

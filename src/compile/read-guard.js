@@ -188,7 +188,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const leavesInstall = ({ path: specifier, resolveDir }) =>
     VIRTUAL_SEGMENT.test(specifier) ||
-    [specifier, withoutSuffix(specifier)].some(candidate =>
+    [specifier, withoutSuffix(specifier), specifier.replaceAll('\\', '/')].some(candidate =>
       isPathSpecifier(candidate)
         ? !isReadable(path.resolve(resolveDir, candidate))
         : climbsOut(candidate)
@@ -290,12 +290,13 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const quotesHostFile = ({ location, notes = [] }) =>
     [location, ...notes.map(note => note.location)].some(quoted => {
-      if (!quoted) return false
+      if (!quoted || SYNTHETIC_INPUT.test(quoted.file)) return false
       const file = path.resolve(base, quoted.file)
       if (VIRTUAL_SEGMENT.test(file)) return true
-      const real = realpathOf(file)
       const isTsconfig = options.tsconfig && file === path.resolve(base, options.tsconfig)
-      return real !== undefined && !isTsconfig && !isAllowed(real)
+      if (file === entry || isTsconfig || callerFiles.has(file)) return false
+      const real = realpathOf(file)
+      return real === undefined || !isAllowed(real)
     })
 
   const failure = () => {
