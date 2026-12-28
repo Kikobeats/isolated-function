@@ -291,8 +291,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
       build.onStart(async () => {
         for (const specifier of live.inject ?? []) {
-          const resolved = await build.resolve(specifier, { kind: 'entry-point', resolveDir: base })
-          callerFiles.add(resolved.path)
+          trust(await build.resolve(specifier, { kind: 'entry-point', resolveDir: base }))
         }
       })
 
