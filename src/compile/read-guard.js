@@ -8,9 +8,11 @@ const outsideFilter = require('./outside-filter')
 
 const OUTSIDE = 'resolves outside the install directory'
 
-const SOURCE_MAP_COMMENT = /\/[/*][#@][ \t]*sourceMappingURL=(\S+?)(?=(?:\*\/)?(?:\s|$))/g
+const SOURCE_MAP_COMMENT = /\/([/*])[#@][ \t]*sourceMappingURL=(?=([^ \t\n\v\f\r]+))/g
 
-const PLAIN_RELATIVE_PATH = /^(?:\.\.?\/|[\w@+-][\w.@+-]*\/)*[\w@+-][\w.@+-]*(?:\?[\w.=&-]*)?$/
+const PLAIN_RELATIVE_PATH = /^(?:[\w.@+~!(),-]+\/)*[\w.@+~!(),-]+(?:\?[\w.=&-]*)?$/
+
+const LEAVES_ITS_DIRECTORY = /[/\\:]/
 
 const VIRTUAL_SEGMENT = /(?:^|[\\/])(?:__virtual__|\$\$virtual)(?:[\\/]|$)/
 
@@ -26,7 +28,7 @@ const ZIP_SEGMENTS = /\.zip(?=[\\/])/g
 
 const LABEL_SUFFIX = /[?#]| with \{/g
 
-const ATTACKER_INPUT = /^(?:<(?!define:)|dataurl:|<data:)/
+const ATTACKER_INPUT = /^<data:/
 
 const REMOTE_OR_INLINE_URL = /^(?:data|https?):/
 
@@ -48,6 +50,12 @@ const miscased = name => {
 }
 
 const MISCASED_MODULES = new RegExp(`[\\\\/](?:${miscased('node_modules').join('|')})[\\\\/]`)
+
+const percentDecoded = url => {
+  try {
+    return decodeURIComponent(url)
+  } catch {}
+}
 
 const isRuntimeModule = specifier => specifier.startsWith('node:') || isBuiltinModule(specifier)
 
@@ -74,21 +82,38 @@ const matchesPattern = (specifier, pattern) => {
       specifier.endsWith(tail)
 }
 
+const isFile = file => {
+  try {
+    return statSync(file).isFile()
+  } catch {
+    return false
+  }
+}
+
 const realpathOf = file => {
   try {
     return realpathSync.native(file)
   } catch {}
 }
 
+const archiveOf = file =>
+  Array.from(file.matchAll(ZIP_SEGMENTS), ({ index }) => file.slice(0, index + 4)).find(isFile)
+
+const realpathOfMember = file => {
+  const archive = archiveOf(file)
+  return archive && realpathOf(archive) + file.slice(archive.length)
+}
+
 const realpathOfTarget = file =>
   realpathOf(file) ??
+  realpathOfMember(file) ??
   path.join(realpathOf(path.dirname(file)) ?? path.dirname(file), path.basename(file))
 
 const asPrefix = dir => path.join(dir, path.sep)
 
 const prefixesOf = dirs =>
   dirs.flatMap(dir => {
-    const real = realpathOf(dir)
+    const real = realpathOf(dir) ?? realpathOfMember(dir)
     return real ? [...new Set([asPrefix(path.resolve(dir)), asPrefix(real)])] : []
   })
 
@@ -134,17 +159,6 @@ const createRealpathOfFile = () => {
     return directory.files.has(name) ? path.join(directory.real, name) : realpathOf(file)
   }
 }
-
-const isFile = file => {
-  try {
-    return statSync(file).isFile()
-  } catch {
-    return false
-  }
-}
-
-const isInsideArchive = file =>
-  Array.from(file.matchAll(ZIP_SEGMENTS), ({ index }) => file.slice(0, index + 4)).some(isFile)
 
 const labelledPaths = label => [
   label,
@@ -271,15 +285,18 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const isOutsideSourceMap = (url, dir) => {
     if (REMOTE_OR_INLINE_URL.test(url)) return false
-    if (!PLAIN_RELATIVE_PATH.test(url) || VIRTUAL_SEGMENT.test(url)) return true
-    return [url, url.split('?')[0]].some(
+    const decoded = percentDecoded(url)
+    if (decoded === undefined || VIRTUAL_SEGMENT.test(decoded)) return true
+    if (LEAVES_ITS_DIRECTORY.test(decoded) && !PLAIN_RELATIVE_PATH.test(decoded)) return true
+    return [decoded, decoded.split(/[?#]/)[0]].some(
       candidate => !isAllowed(realpathOfTarget(path.resolve(dir, candidate)))
     )
   }
 
   const refuseOutsideSourceMap = file => {
     const dir = path.dirname(file)
-    for (const [, url] of readFileSync(file, 'utf8').matchAll(SOURCE_MAP_COMMENT)) {
+    for (const [, opener, run] of readFileSync(file, 'utf8').matchAll(SOURCE_MAP_COMMENT)) {
+      const url = opener === '*' ? run.split('*/')[0] : run
       if (isOutsideSourceMap(url, dir)) return refuseImport()
     }
   }
@@ -319,7 +336,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
       )
 
       build.onLoad({ filter: ZIP_MEMBER, namespace: 'file' }, args =>
-        isInstalled(args.path) && isInsideArchive(args.path) ? refuseImport() : undefined
+        isInstalled(args.path) && archiveOf(args.path) ? refuseImport() : undefined
       )
 
       if (live.sourcemap) {
@@ -341,9 +358,10 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
         found = true
         continue
       }
-      const real = realpathOfFile(file)
-      if (!real || !isFile(real)) continue
-      if (!isAllowed(real)) return true
+      const member = realpathOfMember(file)
+      const real = member ?? realpathOfFile(file)
+      if (!member && (!real || !isFile(real))) continue
+      if (!isAllowed(real) || (member && isInstalled(member))) return true
       found = true
     }
     return !found
