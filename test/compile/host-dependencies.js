@@ -10,6 +10,7 @@ const test = require('ava')
 
 const { DependencyNameError } = require('../../src/errors')
 const compile = require('../../src/compile')
+const { validateDependencies } = require('../../src/compile/install-dependencies')
 
 const SECRET = 'planted-on-the-host'
 
@@ -80,6 +81,34 @@ for (const [title, specifierOf] of HOST_SPECS) {
     await refusesWithoutReading(t, specifierOf(plantSecret(t)))
   })
 }
+
+const INSTALLABLE_SPECS = [
+  'x@latest',
+  'x@next',
+  'x@1.0.0',
+  'x@^1',
+  'x@~1.2',
+  'x@1.x',
+  'x@*',
+  '@scope/x@1.0.0',
+  'x@npm:y@^1',
+  'x@user/repo',
+  'x@github:user/repo',
+  'x@gitlab:user/repo',
+  'x@bitbucket:user/repo',
+  'x@http://example.com/x.tgz',
+  'x@https://example.com/x.tgz'
+]
+
+for (const specifier of INSTALLABLE_SPECS) {
+  test(`accepts ${specifier}`, t => {
+    t.notThrows(() => validateDependencies([specifier]))
+  })
+}
+
+test('refuses a range with spaces that upm would parse', t => {
+  t.throws(() => validateDependencies(['x@^1 || ^2']), { instanceOf: DependencyNameError })
+})
 
 const serve = async (t, files) => {
   const server = createServer((req, res) => {
