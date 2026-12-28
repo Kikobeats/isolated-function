@@ -281,6 +281,101 @@ test('a caller alias does not let a subpath climb out of its target', async t =>
   assertNoSecret(t, error)
 })
 
+for (const [title, result] of [
+  ['another namespace', { namespace: 'virtual' }],
+  ['an external module', { external: true }]
+]) {
+  test(`a host path a caller plugin resolves as ${title} stays unreadable`, async t => {
+    const file = path.join(plantSecret(t), 'secret.json')
+    const plugin = {
+      name: 'resolves-elsewhere',
+      setup (build) {
+        build.onResolve({ filter: /^shim$/ }, () => ({ path: file, ...result }))
+        build.onLoad({ filter: /.*/, namespace: 'virtual' }, () => ({ contents: '' }))
+      }
+    }
+    const { cwd, dir } = installed(t, 'sneaky', "require('shim'); require('./link.json')")
+    symlinkSync(file, path.join(dir, 'link.json'))
+
+    const error = await t.throwsAsync(buildRequiring(cwd, 'sneaky', { plugins: [plugin] }))
+
+    t.regex(error.message, OUTSIDE)
+    assertNoSecret(t, error)
+  })
+}
+
+test('a caller virtual module named inside the install directory reads caller files', async t => {
+  const callerDir = freshDir(t)
+  writeFileSync(path.join(callerDir, 'helper.js'), "module.exports = 'caller-helper'")
+  const { cwd, dir } = installed(t, 'uses-virtual', requiring('virtual'))
+  const plugin = {
+    name: 'virtual',
+    setup (build) {
+      build.onResolve({ filter: /^virtual$/ }, () => ({ path: dir, namespace: 'virtual' }))
+      build.onLoad({ filter: /.*/, namespace: 'virtual' }, () => ({
+        contents: `module.exports = require(${JSON.stringify(path.join(callerDir, 'helper.js'))})`,
+        resolveDir: callerDir
+      }))
+    }
+  }
+
+  const { outputFiles } = await buildRequiring(cwd, 'uses-virtual', { plugins: [plugin] })
+
+  t.true(outputFiles[0].text.includes('caller-helper'))
+})
+
+test('an optional missing require inside a caller file still builds', async t => {
+  const inject = path.join(freshDir(t), 'inject.js')
+  writeFileSync(inject, "try { require('not-installed') } catch {}")
+  const { cwd } = installed(t, 'plain', "module.exports = 'plain'")
+
+  await t.notThrowsAsync(buildRequiring(cwd, 'plain', { inject: [inject] }))
+})
+
+test('an install directory reached through a link keeps both spellings readable', async t => {
+  const real = freshDir(t)
+  const cwd = path.join(freshDir(t), 'linked')
+  symlinkSync(real, cwd, 'dir')
+  const dir = path.join(cwd, 'node_modules', 'spelled')
+  writePackage(dir, 'spelled', '')
+  writeFileSync(path.join(dir, 'own.js'), "module.exports = 'own-file'")
+
+  for (const base of [cwd, real]) {
+    writeFileSync(
+      path.join(dir, 'index.js'),
+      requiring(path.join(base, 'node_modules', 'spelled', 'own.js'))
+    )
+    const { outputFiles } = await buildRequiring(cwd, 'spelled')
+    t.true(outputFiles[0].text.includes('own-file'))
+  }
+})
+
+test('a build error inside the install directory keeps its message', async t => {
+  const { cwd } = installed(t, 'broken', "module.exports = require('not-installed')")
+
+  await t.throwsAsync(buildRequiring(cwd, 'broken'), { message: /not-installed/ })
+})
+
+test('an esbuild option error keeps its message', async t => {
+  const { cwd } = installed(t, 'plain', "module.exports = 'plain'")
+
+  await t.throwsAsync(buildRequiring(cwd, 'plain', { nodePaths: undefined, target: 'nope' }), {
+    message: /nope/
+  })
+})
+
+test('a build error never quotes a host file named in a note', async t => {
+  const host = plantSecret(t)
+  writePackage(path.join(host, 'pkg'), 'linked', '', { exports: { '.': `./${SECRET}.js` } })
+  const { cwd } = installed(t, 'noted', "module.exports = require('linked/nope')")
+  symlinkSync(path.join(host, 'pkg'), path.join(cwd, 'node_modules', 'linked'), 'dir')
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'noted'))
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
 test('a caller plugin receives its own pluginData', async t => {
   const seen = []
   const plugin = {
@@ -434,7 +529,12 @@ for (const [title, write, esbuild] of HOST_QUOTES) {
 
 for (const [title, fileOf, optionsOf] of [
   ['inject file', 'inject.js', file => ({ inject: [file] })],
-  ['tsconfig', 'tsconfig.json', file => ({ tsconfig: file })]
+  ['tsconfig', 'tsconfig.json', file => ({ tsconfig: file })],
+  [
+    'tsconfig given relative to absWorkingDir',
+    'tsconfig.json',
+    file => ({ absWorkingDir: path.dirname(file), tsconfig: path.basename(file) })
+  ]
 ]) {
   test(`a broken caller ${title} is still quoted in the build error`, async t => {
     const file = path.join(freshDir(t), fileOf)

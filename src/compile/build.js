@@ -102,13 +102,10 @@ const createReadGuard = ({ entry, specifiers, cwd, options }) => {
     ...(options.nodePaths ?? []).map(dir => path.resolve(base, dir))
   ])
   const isReadable = file => readable.some(prefix => file.startsWith(prefix))
-  const callerFiles = new Set(
-    options.tsconfig ? [realpathOf(path.resolve(base, options.tsconfig))] : []
-  )
+  const callerFiles = new Set(options.tsconfig ? [path.resolve(base, options.tsconfig)] : [])
   const aliases = Object.keys(options.alias ?? {})
 
-  const isCallerFile = ({ importer, namespace }) =>
-    namespace !== 'file' || !path.isAbsolute(importer) || !isReadable(importer)
+  const isCallerFile = ({ importer, namespace }) => namespace !== 'file' || !isReadable(importer)
 
   const isCallerAlias = specifier =>
     !specifier.split('/').includes('..') &&
@@ -120,7 +117,7 @@ const createReadGuard = ({ entry, specifiers, cwd, options }) => {
       : climbsOut(specifier)
 
   const trust = ({ path: file, namespace, external }) => {
-    if (file && !external && (namespace || 'file') === 'file') callerFiles.add(file)
+    if (!external && (namespace || 'file') === 'file') callerFiles.add(file)
   }
 
   const trustCallerPlugin = plugin => ({
@@ -181,9 +178,7 @@ const createReadGuard = ({ entry, specifiers, cwd, options }) => {
       if (!quoted) return false
       const file = path.resolve(base, quoted.file)
       const real = realpathOf(file)
-      return (
-        real !== undefined && !isReadable(real) && !callerFiles.has(file) && !callerFiles.has(real)
-      )
+      return real !== undefined && !isReadable(real) && !callerFiles.has(file)
     })
 
   const redact = error => {
