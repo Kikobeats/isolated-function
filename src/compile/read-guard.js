@@ -26,8 +26,8 @@ const miscased = name => {
 const MISCASED_MODULES = new RegExp(`[\\\\/](?:${miscased('node_modules').join('|')})[\\\\/]`)
 
 class CallerResolve {
-  constructor (pluginData) {
-    this.pluginData = pluginData
+  constructor (callerData) {
+    this.callerData = callerData
   }
 }
 
@@ -177,7 +177,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
           build.onResolve(filter, async args => {
             const resolved = await callback(
               args.pluginData instanceof CallerResolve
-                ? { ...args, pluginData: args.pluginData.pluginData }
+                ? { ...args, pluginData: args.pluginData.callerData }
                 : args
             )
             if (resolved) trust(resolved)
