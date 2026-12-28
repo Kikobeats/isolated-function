@@ -107,6 +107,31 @@ const findPackageDir = (from, name) => {
   return findPackageDir(parent, name)
 }
 
+const regularFiles = dir => {
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true })
+    return new Set(entries.filter(entry => entry.isFile()).map(entry => entry.name))
+  } catch {
+    return new Set()
+  }
+}
+
+const createRealpathOfFile = () => {
+  const directories = new Map()
+  return file => {
+    const dir = path.dirname(file)
+    const name = path.basename(file)
+    let directory = directories.get(dir)
+    if (!directory) {
+      directory = { real: realpathOf(dir), files: regularFiles(dir) }
+      directories.set(dir, directory)
+    }
+    return directory.real && directory.files.has(name)
+      ? path.join(directory.real, name)
+      : realpathOf(file)
+  }
+}
+
 const linkedPackages = dir => {
   try {
     return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
@@ -285,16 +310,17 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     throw messages.some(quotesHostFile) ? failure() : error
   }
 
-  const loadedFromOutside = input => {
+  const loadedFromOutside = realpathOfFile => input => {
     if (SYNTHETIC_INPUT.test(input)) return false
     const file = path.resolve(base, input)
     if (file === entry || callerFiles.has(file)) return false
-    const real = realpathOf(file)
+    const real = realpathOfFile(file)
     return VIRTUAL_SEGMENT.test(file) || real === undefined || !isAllowed(real)
   }
 
   const verify = result => {
-    if (Object.keys(result.metafile.inputs).some(loadedFromOutside)) throw failure()
+    const inputs = Object.keys(result.metafile.inputs)
+    if (inputs.some(loadedFromOutside(createRealpathOfFile()))) throw failure()
     return result
   }
 
