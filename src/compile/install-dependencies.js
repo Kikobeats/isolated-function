@@ -1,6 +1,7 @@
 'use strict'
 
 const { existsSync, readFileSync, realpathSync, writeFileSync } = require('fs')
+const { parseSpec } = require('upm/resolver')
 const upm = require('upm')
 const path = require('path')
 
@@ -136,10 +137,23 @@ const bundleAliases = (cwd, requireAs) => {
   return alias
 }
 
+const installsFromHost = dependency => {
+  const { type, fetchSpec } = parseSpec(dependency)
+  return type === 'link' || type === 'workspace' || fetchSpec.startsWith('file:')
+}
+
+const isInstallable = dependency => {
+  if (dependency.includes(' ')) return false
+  try {
+    return !installsFromHost(dependency)
+  } catch {
+    return false
+  }
+}
+
 const validateDependencies = (dependencies, allowed) => {
-  // A space is an invalid package name. Check it even when no allow list is set.
   for (const dependency of dependencies) {
-    if (dependency.includes(' ')) {
+    if (!isInstallable(dependency)) {
       throw new DependencyNameError(dependency)
     }
   }
