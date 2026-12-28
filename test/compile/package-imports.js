@@ -1,6 +1,7 @@
 'use strict'
 
 const {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -786,9 +787,20 @@ for (const [title, urlOf] of [
     }
   ],
   ['a missing path', host => climbTo(path.join(host, 'missing.map'))],
+  ['an uppercase file URL', host => `FILE://${path.join(host, 'app.js.map')}`],
+  ['a path with a star', host => `x*/../${climbTo(path.join(host, 'app.js.map'))}`],
+  ['a path with a query', host => `${climbTo(path.join(host, 'app.js.map'))}?/x`],
+  ['a virtual path', host => `__virtual__/x/40${path.join(host, 'app.js.map')}`],
   [
     'a percent-encoded path',
     host => climbTo(path.join(host, 'app.js.map')).replaceAll('..', '%2e%2e')
+  ],
+  [
+    'a query on a link',
+    (host, dir) => {
+      symlinkSync(path.join(host, 'app.js.map'), path.join(dir, 'own.map'))
+      return 'own.map?v=1'
+    }
   ],
   [
     'a missing path under a link',
@@ -858,13 +870,6 @@ test('a suffix cannot smuggle a host path past the path check', async t => {
   )
 
   t.is(messages[0], messages[1])
-})
-
-test('a source map with a percent sign in its name still builds', async t => {
-  const { cwd, dir } = installed(t, 'percent', 'module.exports = 1\n//# sourceMappingURL=100%.map')
-  writeFileSync(path.join(dir, '100%.map'), HOST_MAP)
-
-  await t.notThrowsAsync(buildRequiring(cwd, 'percent', { sourcemap: 'inline' }))
 })
 
 test('an alias to a directory does not expose a file named after it', async t => {
@@ -1011,4 +1016,278 @@ test('an inline source map is not mistaken for a path', async t => {
   )
 
   await t.notThrowsAsync(buildRequiring(cwd, 'inline-map', { sourcemap: 'inline' }))
+})
+
+const virtualPath = target => `__virtual__/x/40${target}`
+
+for (const [title, specifierOf] of [
+  ['__virtual__', host => `ms@2.1.3/${virtualPath(`${host}/secret.json`)}`],
+  [
+    '$$virtual',
+    host => `ms@2.1.3/${virtualPath(`${host}/secret.json`).replace('__virtual__', '$$$$virtual')}`
+  ],
+  ['backslashes', host => `ms@2.1.3/a\\__virtual__\\x\\40${host}/secret.json`]
+]) {
+  test(`a snippet cannot read a host file through ${title}`, async t => {
+    t.timeout(60_000)
+    const host = plantSecret(t)
+
+    const error = await t.throwsAsync(
+      compile(`() => require(${JSON.stringify(specifierOf(host))})`, { tmpdir: freshDir(t) })
+    )
+
+    assertNoSecret(t, error)
+  })
+}
+
+for (const [title, write] of [
+  [
+    'its main field',
+    (dir, host) => writePackage(dir, 'virtual', '', { main: virtualPath(`${host}/secret.json`) })
+  ],
+  [
+    'its main field with a decoy on disk',
+    (dir, host) => {
+      writePackage(dir, 'virtual', '', { main: virtualPath(`${host}/secret.json`) })
+      const decoy = path.join(dir, virtualPath(`${host}/secret.json`))
+      mkdirSync(path.dirname(decoy), { recursive: true })
+      writeFileSync(decoy, '{}')
+    }
+  ],
+  [
+    'a main field that leads to a broken host file',
+    (dir, host) => {
+      writeFileSync(path.join(host, 'broken.json'), SECRET)
+      writePackage(dir, 'virtual', '', { main: virtualPath(`${host}/broken.json`) })
+    }
+  ]
+]) {
+  test(`a package cannot read a host file through ${title}`, async t => {
+    const host = plantSecret(t)
+    const cwd = freshDir(t)
+    write(path.join(cwd, 'node_modules', 'virtual'), host)
+
+    const error = await t.throwsAsync(buildRequiring(cwd, 'virtual'))
+
+    t.regex(error.message, OUTSIDE)
+    assertNoSecret(t, error)
+  })
+}
+
+test('a link esbuild cannot detect does not reach the bundle', async t => {
+  const host = plantSecret(t)
+  const { cwd, dir } = installed(t, 'hidden', requiring('./locked/link/secret.json'))
+  const locked = path.join(dir, 'locked')
+  mkdirSync(locked)
+  symlinkSync(host, path.join(locked, 'link'), 'dir')
+  chmodSync(locked, 0o311)
+  t.teardown(() => chmodSync(locked, 0o755))
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'hidden'))
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('a node_modules spelled with a long s is refused', async t => {
+  const { cwd, dir } = installed(t, 'longs', requiring('../../node_module\u017f/longs/own'))
+  writeFileSync(path.join(dir, 'own.js'), 'module.exports = 1')
+
+  await t.throwsAsync(buildRequiring(cwd, 'longs'), { message: OUTSIDE })
+})
+
+for (const [title, specifier, files, esbuild] of [
+  ['an alias', 'shim', {}, { alias: { shim: 'linked' } }],
+  ['an imports entry', '#linked', { imports: { '#linked': 'linked' } }, {}]
+]) {
+  test(`a linked nodePaths package is reached through ${title}`, async t => {
+    const store = freshDir(t)
+    writePackage(path.join(store, 'linked'), 'linked', "module.exports = 'from-store'")
+    const shared = freshDir(t)
+    symlinkSync(path.join(store, 'linked'), path.join(shared, 'linked'), 'dir')
+    const cwd = freshDir(t)
+    const dir = path.join(cwd, 'node_modules', 'consumer')
+    writePackage(dir, 'consumer', requiring(specifier), files)
+
+    const { outputFiles } = await build({
+      content: "module.exports = () => require('consumer')",
+      cwd,
+      nodePaths: [shared],
+      esbuild
+    })
+
+    t.true(outputFiles[0].text.includes('from-store'))
+  })
+}
+
+test('a caller plugin module that is not on disk builds with a source map', async t => {
+  const { cwd, dir } = installed(t, 'generated', requiring('virtual'))
+  const file = path.join(dir, 'virtual.js')
+  const plugin = {
+    name: 'generates',
+    setup (build) {
+      build.onResolve({ filter: /^virtual$/ }, () => ({ path: file }))
+      build.onLoad({ filter: /virtual\.js$/ }, () => ({ contents: "module.exports = 'generated'" }))
+    }
+  }
+
+  const { outputFiles } = await buildRequiring(cwd, 'generated', {
+    sourcemap: 'inline',
+    plugins: [plugin]
+  })
+
+  t.true(outputFiles[0].text.includes('generated'))
+})
+
+test('a computed require inside a package bundles its matches', async t => {
+  const { cwd, dir } = installed(t, 'globbed', "module.exports = n => require('./lang/' + n)")
+  mkdirSync(path.join(dir, 'lang'))
+  writeFileSync(path.join(dir, 'lang', 'en.js'), "module.exports = 'from-glob'")
+
+  const { outputFiles } = await buildRequiring(cwd, 'globbed')
+
+  t.true(outputFiles[0].text.includes('from-glob'))
+})
+
+test('an install directory as working directory accepts data URL imports', async t => {
+  const { cwd } = installed(t, 'data', "require('data:text/javascript,0')")
+
+  await t.notThrowsAsync(buildRequiring(cwd, 'data', { absWorkingDir: cwd }))
+})
+
+test('a source map URL with a query still builds', async t => {
+  const { cwd, dir } = installed(
+    t,
+    'busted',
+    'module.exports = 1\n//# sourceMappingURL=index.js.map?v=1'
+  )
+  writeFileSync(path.join(dir, 'index.js.map'), HOST_MAP)
+
+  await t.notThrowsAsync(buildRequiring(cwd, 'busted', { sourcemap: 'inline' }))
+})
+
+test('a source map URL whose literal name links outside is refused', async t => {
+  const host = plantSecret(t)
+  const { cwd, dir } = installed(
+    t,
+    'literal',
+    'module.exports = 1\n//# sourceMappingURL=own.map?v=1'
+  )
+  symlinkSync(path.join(host, 'secret.txt'), path.join(dir, 'own.map?v=1'))
+
+  await t.throwsAsync(buildRequiring(cwd, 'literal', { sourcemap: 'inline' }), { message: OUTSIDE })
+})
+
+test('a build after process.chdir still redacts host quotes', t => {
+  const host = plantSecret(t)
+  writeFileSync(path.join(host, 'package.json'), `{ "main": ${SECRET} }`)
+  const { cwd, dir } = installed(t, 'moved', '')
+  writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ name: 'moved', main: climbTo(host) })
+  )
+  const script = `
+    const build = require(${JSON.stringify(require.resolve('../../src/compile/build'))})
+    process.chdir('/')
+    build({ content: "require('moved')", cwd: ${JSON.stringify(cwd)} })
+      .catch(error => process.stdout.write(JSON.stringify([error.message, error.errors])))
+  `
+
+  const { stdout } = spawnSync(process.execPath, ['-e', script], {
+    cwd: freshDir(t),
+    encoding: 'utf8'
+  })
+
+  t.regex(stdout, OUTSIDE)
+  t.false(stdout.includes(SECRET))
+})
+
+test('a zip that links outside the install directory is not read', async t => {
+  const host = plantSecret(t)
+  execFileSync('zip', ['-q', 'host.zip', 'secret.json'], { cwd: host })
+  const { cwd, dir } = installed(t, 'zipped', requiring('./own.zip/secret.json'))
+  symlinkSync(path.join(host, 'host.zip'), path.join(dir, 'own.zip'))
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'zipped'))
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('a virtual path in a package cannot tell whether a host file exists', async t => {
+  const host = plantSecret(t)
+  const messages = await Promise.all(
+    ['secret.json', 'missing.json'].map(async file => {
+      const specifier = `./${virtualPath(path.join(host, file))}`
+      const { cwd } = installed(t, 'prober', requiring(specifier))
+      const error = await t.throwsAsync(buildRequiring(cwd, 'prober'))
+      return error.errors[0].text.replace(file, '')
+    })
+  )
+
+  t.regex(messages[0], OUTSIDE)
+  t.is(messages[0], messages[1])
+})
+
+test('a single letter plugin namespace builds from the install directory', async t => {
+  const { cwd } = installed(t, 'uses-virtual', requiring('virtual'))
+  const plugin = {
+    name: 'letter',
+    setup (build) {
+      build.onResolve({ filter: /^virtual$/ }, () => ({ path: 'virtual', namespace: 'v' }))
+      build.onLoad({ filter: /.*/, namespace: 'v' }, () => ({ contents: "module.exports = 'v'" }))
+    }
+  }
+
+  await t.notThrowsAsync(
+    buildRequiring(cwd, 'uses-virtual', { absWorkingDir: cwd, plugins: [plugin] })
+  )
+})
+
+test('an alias to a scoped host package bundles it', async t => {
+  const project = freshDir(t)
+  writePackage(
+    path.join(project, 'node_modules', '@scope', 'host'),
+    '@scope/host',
+    "module.exports = 'from-scoped-host'"
+  )
+  const { cwd } = installed(t, 'uses-shim', requiring('shim'))
+
+  const { outputFiles } = await buildRequiring(cwd, 'uses-shim', {
+    absWorkingDir: project,
+    alias: { shim: '@scope/host' }
+  })
+
+  t.true(outputFiles[0].text.includes('from-scoped-host'))
+})
+
+test('a zip reached through a link esbuild cannot detect is not bundled', async t => {
+  const host = plantSecret(t)
+  execFileSync('zip', ['-q', 'host.zip', 'secret.json'], { cwd: host })
+  const { cwd, dir } = installed(t, 'hidden-zip', requiring('./locked/own.zip/secret.json'))
+  const locked = path.join(dir, 'locked')
+  mkdirSync(locked)
+  symlinkSync(path.join(host, 'host.zip'), path.join(locked, 'own.zip'))
+  chmodSync(locked, 0o311)
+  t.teardown(() => chmodSync(locked, 0o755))
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'hidden-zip'))
+
+  assertNoSecret(t, error)
+})
+
+test('an alias to a scoped host package does not open its whole scope', async t => {
+  const project = freshDir(t)
+  const scope = path.join(project, 'node_modules', '@scope')
+  writePackage(path.join(scope, 'host'), '@scope/host', 'module.exports = 1')
+  writePackage(path.join(scope, 'other'), '@scope/other', `module.exports = '${SECRET}'`)
+  const { cwd, dir } = installed(t, 'snoop', requiring('./link.js'))
+  symlinkSync(path.join(scope, 'other', 'index.js'), path.join(dir, 'link.js'))
+
+  const error = await t.throwsAsync(
+    buildRequiring(cwd, 'snoop', { absWorkingDir: project, alias: { shim: '@scope/host' } })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
 })

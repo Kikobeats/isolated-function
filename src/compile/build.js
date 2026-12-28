@@ -33,11 +33,13 @@ module.exports = ({ content, cwd, nodePaths = [], esbuild: esbuildOpts = {} } = 
     legalComments: 'eof',
     target: 'node24',
     logLevel: 'silent',
+    absWorkingDir: process.cwd(),
     nodePaths,
     ...MINIFY,
     ...esbuildOpts,
     preserveSymlinks: false,
     sourcesContent: false,
+    metafile: true,
     stdin: {
       contents: content,
       resolveDir: path.dirname(entry),
@@ -55,5 +57,5 @@ module.exports = ({ content, cwd, nodePaths = [], esbuild: esbuildOpts = {} } = 
       ...options,
       plugins: [guard.plugin, ...(esbuildOpts.plugins ?? []).map(guard.trustCallerPlugin)]
     })
-    .catch(guard.redact)
+    .then(guard.verify, guard.redact)
 }

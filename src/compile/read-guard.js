@@ -1,7 +1,6 @@
 'use strict'
 
-const { readFileSync, realpathSync } = require('fs')
-const { fileURLToPath } = require('url')
+const { readdirSync, readFileSync, realpathSync } = require('fs')
 const path = require('path')
 
 const { isBuiltinModule } = require('./detect-dependencies')
@@ -9,18 +8,33 @@ const outsideFilter = require('./outside-filter')
 
 const OUTSIDE = 'resolves outside the install directory'
 
-const SOURCE_MAP_COMMENT = /\/[/*][#@][ \t]*sourceMappingURL=([^\s*]+)/g
+const SOURCE_MAP_COMMENT = /\/[/*][#@][ \t]*sourceMappingURL=(\S+?)(?=(?:\*\/)?(?:\s|$))/g
+
+const PLAIN_RELATIVE_PATH = /^(?:\.\.?\/|[\w@+-][\w.@+-]*\/)*[\w@+-][\w.@+-]*(?:\?[\w.=&-]*)?$/
+
+const UNREAD_SOURCE_MAP = /^(?:data|https?):/
+
+const VIRTUAL_SEGMENT = /(?:^|[\\/])(?:__virtual__|\$\$virtual)(?:[\\/]|$)/
+
+const SYNTHETIC_INPUT = /^(?:<|\(disabled\)|[\w-]+:)/
 
 const URL_SPECIFIER = /^(?:data|https?):/
 
 const miscased = name => {
-  const either = char => (char === '_' ? char : `[${char}${char.toUpperCase()}]`)
+  const either = char => (char === 's' ? '[sSſ]' : `[${char}${char.toUpperCase()}]`)
   const chars = [...name]
-  return chars.flatMap((char, index) =>
+  const uppercased = chars.flatMap((char, index) =>
     char === '_'
       ? []
-      : [chars.map((other, at) => (at === index ? char.toUpperCase() : either(other))).join('')]
+      : [
+          chars
+            .map((other, at) =>
+              at === index ? char.toUpperCase() : other === '_' ? '_' : either(other)
+            )
+            .join('')
+        ]
   )
+  return [...uppercased, name.replace('s', 'ſ')]
 }
 
 const MISCASED_MODULES = new RegExp(`[\\\\/](?:${miscased('node_modules').join('|')})[\\\\/]`)
@@ -93,11 +107,15 @@ const findPackageDir = (from, name) => {
   return findPackageDir(parent, name)
 }
 
-const sourceMapTarget = (url, dir) => {
+const linkedPackages = dir => {
   try {
-    return url.startsWith('file:') ? fileURLToPath(url) : path.resolve(dir, decodeURIComponent(url))
+    return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+      const child = path.join(dir, entry.name)
+      if (entry.isSymbolicLink()) return realpathOf(child) ?? []
+      return entry.isDirectory() && entry.name.startsWith('@') ? linkedPackages(child) : []
+    })
   } catch {
-    return path.resolve(dir, url)
+    return []
   }
 }
 
@@ -106,8 +124,6 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const base = realpathOf(rawBase) ?? rawBase
   const install = prefixesOf([cwd])
   const callerFiles = new Set()
-  const sharedPackages = new Set()
-  const sharedNames = new Set()
   let live = options
 
   const nodePaths = () => (live.nodePaths ?? []).map(dir => path.resolve(base, dir))
@@ -127,9 +143,12 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     })
   )
 
+  const linkedRoots = once(() => nodePaths().flatMap(linkedPackages))
+
   const isCallerPath = file =>
     callerFiles.has(file) ||
-    [...sharedPackages, ...aliasRoots()].some(root => root && isAtOrUnder(file, root))
+    aliasRoots().some(root => root && isAtOrUnder(file, root)) ||
+    linkedRoots().some(root => isAtOrUnder(file, root))
 
   const isAllowed = file => isReadable(file) || isCallerPath(file)
 
@@ -145,6 +164,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   }
 
   const leavesInstall = ({ path: specifier, resolveDir }) =>
+    VIRTUAL_SEGMENT.test(specifier) ||
     [specifier, withoutSuffix(specifier)].some(candidate =>
       isPathSpecifier(candidate)
         ? !isReadable(path.resolve(resolveDir, candidate))
@@ -153,16 +173,6 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const isExternal = specifier =>
     (live.external ?? []).some(pattern => matchesPattern(specifier, pattern))
-
-  const sharePackage = specifier => {
-    const name = !isPathSpecifier(specifier) && packageName(specifier)
-    if (!name || sharedNames.has(name)) return
-    sharedNames.add(name)
-    for (const dir of nodePaths()) {
-      const real = realpathOf(path.join(dir, name))
-      if (real) sharedPackages.add(real)
-    }
-  }
 
   const trust = ({ path: file, namespace, external }) => {
     if (!external && (namespace || 'file') === 'file') callerFiles.add(file)
@@ -190,12 +200,18 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const refuseImport = () => refuse('A dependency import')
 
+  const isOutsideSourceMap = (url, dir) => {
+    if (UNREAD_SOURCE_MAP.test(url)) return false
+    if (!PLAIN_RELATIVE_PATH.test(url) || VIRTUAL_SEGMENT.test(url)) return true
+    return [url, url.split('?')[0]].some(
+      candidate => !isAllowed(realpathOfTarget(path.resolve(dir, candidate)))
+    )
+  }
+
   const refuseOutsideSourceMap = file => {
     const dir = path.dirname(file)
     for (const [, url] of readFileSync(file, 'utf8').matchAll(SOURCE_MAP_COMMENT)) {
-      if (url.startsWith('data:')) continue
-      const target = sourceMapTarget(url, dir)
-      if (!isAllowed(realpathOfTarget(target))) return refuseImport()
+      if (isOutsideSourceMap(url, dir)) return refuseImport()
     }
   }
 
@@ -227,7 +243,6 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
           }
         }
         if (isExternal(args.path)) return
-        sharePackage(args.path)
         if (!fromEntry && isCallerImport(args)) return resolveForCaller(args)
         if (leavesInstall(args)) return refuse(`Dependency '${args.path}'`)
       })
@@ -242,7 +257,9 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
       if (live.sourcemap) {
         build.onLoad({ filter: /.*/, namespace: 'file' }, args =>
-          isInstalled(args.path) ? refuseOutsideSourceMap(args.path) : undefined
+          isInstalled(args.path) && !callerFiles.has(args.path)
+            ? refuseOutsideSourceMap(args.path)
+            : undefined
         )
       }
     }
@@ -252,17 +269,34 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     [location, ...notes.map(note => note.location)].some(quoted => {
       if (!quoted) return false
       const file = path.resolve(base, quoted.file)
+      if (VIRTUAL_SEGMENT.test(file)) return true
       const real = realpathOf(file)
       const isTsconfig = options.tsconfig && file === path.resolve(base, options.tsconfig)
       return real !== undefined && !isTsconfig && !isAllowed(real)
     })
 
-  const redact = error => {
-    const messages = [...(error.errors ?? []), ...(error.warnings ?? [])]
-    if (!messages.some(quotesHostFile)) throw error
+  const failure = () => {
     const { errors } = refuseImport()
-    throw Object.assign(new Error(`Build failed: ${errors[0].text}`), { errors, warnings: [] })
+    return Object.assign(new Error(`Build failed: ${errors[0].text}`), { errors, warnings: [] })
   }
 
-  return { plugin, trustCallerPlugin, redact }
+  const redact = error => {
+    const messages = [...(error.errors ?? []), ...(error.warnings ?? [])]
+    throw messages.some(quotesHostFile) ? failure() : error
+  }
+
+  const loadedFromOutside = input => {
+    if (SYNTHETIC_INPUT.test(input)) return false
+    const file = path.resolve(base, input)
+    if (file === entry || callerFiles.has(file)) return false
+    const real = realpathOf(file)
+    return VIRTUAL_SEGMENT.test(file) || real === undefined || !isAllowed(real)
+  }
+
+  const verify = result => {
+    if (Object.keys(result.metafile.inputs).some(loadedFromOutside)) throw failure()
+    return result
+  }
+
+  return { plugin, trustCallerPlugin, redact, verify }
 }
