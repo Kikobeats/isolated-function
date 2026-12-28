@@ -16,6 +16,8 @@ const VIRTUAL_SEGMENT = /(?:^|[\\/])(?:__virtual__|\$\$virtual)(?:[\\/]|$)/
 
 const SYNTHETIC_INPUT = /^(?:<|\(disabled\)|[\w-]{2,}:|[\w-]:(?![\\/]))/
 
+const GLOB_WILDCARD = '*'
+
 const DEFAULT_RESOLVE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.css', '.json']
 
 const ZIP_MEMBER = /\.zip[\\/]/
@@ -23,6 +25,8 @@ const ZIP_MEMBER = /\.zip[\\/]/
 const ZIP_SEGMENTS = /\.zip(?=[\\/])/g
 
 const LABEL_SUFFIX = /[?#]| with \{/g
+
+const ATTACKER_INPUT = /^(?:<(?!define:)|dataurl:|<data:)/
 
 const REMOTE_OR_INLINE_URL = /^(?:data|https?):/
 
@@ -44,12 +48,6 @@ const miscased = name => {
 }
 
 const MISCASED_MODULES = new RegExp(`[\\\\/](?:${miscased('node_modules').join('|')})[\\\\/]`)
-
-class CallerResolve {
-  constructor (callerData) {
-    this.callerData = callerData
-  }
-}
 
 const isRuntimeModule = specifier => specifier.startsWith('node:') || isBuiltinModule(specifier)
 
@@ -153,32 +151,6 @@ const labelledPaths = label => [
   ...Array.from(label.matchAll(LABEL_SUFFIX), ({ index }) => label.slice(0, index))
 ]
 
-const stringLeaves = value => {
-  if (typeof value === 'string') return [value]
-  return Object.values(value ?? {}).flatMap(stringLeaves)
-}
-
-const manifestImports = dir => {
-  try {
-    return JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).imports
-  } catch {}
-}
-
-const targetsOfSubpath = (imports, specifier) =>
-  Object.entries(imports ?? {}).flatMap(([key, value]) => {
-    if (!matchesPattern(specifier, key)) return []
-    const [head, tail] = key.split('*')
-    const matched =
-      tail === undefined ? '' : specifier.slice(head.length, -tail.length || undefined)
-    return stringLeaves(value).map(target => target.replaceAll('*', matched))
-  })
-
-const findManifestDir = from => {
-  const parent = path.dirname(from)
-  if (isFile(path.join(from, 'package.json')) || parent === from) return from
-  return findManifestDir(parent)
-}
-
 const linkedPackages = dir => {
   try {
     return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
@@ -196,8 +168,10 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const base = realpathOf(rawBase) ?? rawBase
   const install = prefixesOf([cwd])
   const callerFiles = new Set()
-  const callerRoots = new Set()
+  const authoredDirs = new Map()
+  const outsideLoads = new Set()
   let live = options
+  for (const file of options.inject ?? []) callerFiles.add(path.resolve(base, file))
 
   const nodePaths = () => (live.nodePaths ?? []).map(dir => path.resolve(base, dir))
   const currentPrefixes = () => [...install, ...prefixesOf(nodePaths())]
@@ -205,18 +179,37 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const isInstalled = file => startsWithAny(file, install)
   const isReadable = file => startsWithAny(file, readable())
 
-  const isAliased = specifier =>
-    Object.keys(live.alias ?? {}).some(key => matchesPattern(specifier, key))
-
-  const fileFor = (file, isTarget) => {
+  const aliasFile = file => {
     const extensions = live.resolveExtensions ?? DEFAULT_RESOLVE_EXTENSIONS
     const candidates = [file, ...extensions.map(extension => file + extension)]
-    return candidates.find(isTarget) ?? file
+    return candidates.find(existsSync) ?? file
   }
 
-  const packageDirs = new Map()
+  const configuredRoots = once(() => {
+    const aliased = Object.values(live.alias ?? {}).map(target =>
+      realpathOfTarget(
+        isPathSpecifier(target)
+          ? aliasFile(path.resolve(base, target))
+          : findPackageDir(base, packageName(target))
+      )
+    )
+    return new Set([...aliased, ...nodePaths().flatMap(linkedPackages)])
+  })
 
-  const findPackage = (from, name) => {
+  const isAllowed = file =>
+    isReadable(file) || callerFiles.has(file) || isWithin(file, configuredRoots())
+
+  const isHostImport = ({ importer, resolveDir }) =>
+    !importer || (resolveDir && !isInstalled(asPrefix(resolveDir)))
+
+  const aliasedTarget = specifier => {
+    const [key] = Object.keys(live.alias ?? {})
+      .filter(pattern => matchesPattern(specifier, pattern))
+      .sort((one, other) => other.length - one.length)
+    return key ? { target: live.alias[key] + specifier.slice(key.length), from: base } : {}
+  }
+
+  const packageDirOf = (from, name) => {
     const local = findPackageDir(from, name)
     if (existsSync(local)) return local
     return (
@@ -226,50 +219,11 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     )
   }
 
-  const packageDirOf = (from, name) => {
-    const key = `${from}\0${name}`
-    if (!packageDirs.has(key)) packageDirs.set(key, findPackage(from, name))
-    return packageDirs.get(key)
-  }
-
-  const configuredRoots = once(() => {
-    const aliased = Object.values(live.alias ?? {}).map(target =>
-      realpathOfTarget(
-        isPathSpecifier(target)
-          ? fileFor(path.resolve(base, target), existsSync)
-          : findPackageDir(base, packageName(target))
-      )
+  const entersInstall = (specifier, importerDir) => {
+    const { target = specifier, from = importerDir } = aliasedTarget(specifier)
+    return isInstalled(
+      isPathSpecifier(target) ? path.resolve(from, target) : packageDirOf(from, packageName(target))
     )
-    return new Set([...aliased, ...nodePaths().flatMap(linkedPackages)])
-  })
-
-  const isCallerPath = file =>
-    callerFiles.has(file) || isWithin(file, configuredRoots()) || isWithin(file, callerRoots)
-
-  const isAllowed = file => isReadable(file) || isCallerPath(file)
-
-  const isCallerImport = ({ importer, resolveDir }) =>
-    !importer || !isInstalled(asPrefix(resolveDir))
-
-  const trustPath = target => {
-    if (isAllowed(target)) return
-    const real = realpathOf(fileFor(target, isFile))
-    if (real) callerRoots.add(real)
-  }
-
-  const trustPackageOf = ({ path: specifier, resolveDir }) => {
-    const dir = packageDirOf(resolveDir, packageName(specifier))
-    const real = realpathOf(dir)
-    if (real) callerRoots.add(real)
-    return real !== undefined
-  }
-
-  const trustSubpathImport = ({ path: specifier, resolveDir }) => {
-    const dir = findManifestDir(resolveDir)
-    for (const target of targetsOfSubpath(manifestImports(dir), specifier)) {
-      if (target.startsWith('.')) trustPath(path.resolve(dir, target))
-      else trustPackageOf({ path: target, resolveDir: dir })
-    }
   }
 
   const leavesInstall = ({ path: specifier, resolveDir }) =>
@@ -296,13 +250,18 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
         ...build,
         onResolve: (filter, callback) =>
           build.onResolve(filter, async args => {
-            const resolved = await callback(
-              args.pluginData instanceof CallerResolve
-                ? { ...args, pluginData: args.pluginData.callerData }
-                : args
-            )
+            const resolved = await callback(args)
             if (resolved) trust(resolved)
             return resolved
+          }),
+        onLoad: (filter, callback) =>
+          build.onLoad(filter, async args => {
+            const loaded = await callback(args)
+            const { resolveDir } = loaded ?? {}
+            if (resolveDir && !isInstalled(asPrefix(resolveDir))) {
+              authoredDirs.set(args.path, resolveDir)
+            }
+            return loaded
           })
       })
   })
@@ -331,31 +290,8 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     setup (build) {
       live = build.initialOptions
 
-      const resolveUnfound = async args => {
-        const resolved = await build.resolve(args.path, {
-          importer: args.importer,
-          kind: args.kind,
-          namespace: args.namespace,
-          resolveDir: args.resolveDir,
-          with: args.with,
-          pluginData: new CallerResolve(args.pluginData)
-        })
-        if (resolved.errors.length) return
-        trust(resolved)
-        return resolved
-      }
-
-      const trustCallerImport = args => {
-        if (!args.resolveDir || isAliased(args.path)) return
-        if (args.path.startsWith('#')) return trustSubpathImport(args)
-        if (isPathSpecifier(args.path)) {
-          return trustPath(path.resolve(args.resolveDir, withoutSuffix(args.path)))
-        }
-        if (!trustPackageOf(args)) return resolveUnfound(args)
-      }
-
       build.onResolve({ filter: /.*/ }, args => {
-        if (args.pluginData instanceof CallerResolve || isRuntimeModule(args.path)) return
+        if (isRuntimeModule(args.path)) return
         const fromEntry = args.importer === entry
         if (fromEntry && !specifiers.has(args.path)) {
           return {
@@ -363,13 +299,15 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
           }
         }
         if (isExternal(args.path)) return
-        if (!fromEntry && isCallerImport(args)) return trustCallerImport(args)
+        if (!fromEntry && isHostImport(args)) return
         if (leavesInstall(args)) return refuse(`Dependency '${args.path}'`)
       })
 
-      build.onLoad({ filter: outsideFilter(currentPrefixes()), namespace: 'file' }, args =>
-        isAllowed(args.path) ? undefined : refuseImport()
-      )
+      build.onLoad({ filter: outsideFilter(currentPrefixes()), namespace: 'file' }, args => {
+        if (!isAllowed(args.path)) {
+          outsideLoads.add(path.relative(base, args.path).split(path.sep).join('/'))
+        }
+      })
 
       build.onLoad({ filter: MISCASED_MODULES, namespace: 'file' }, args =>
         isInstalled(args.path) ? refuseImport() : undefined
@@ -421,14 +359,58 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const redact = error => {
     const messages = [...(error.errors ?? []), ...(error.warnings ?? [])]
-    throw messages.some(quotesHostFile) ? failure() : error
+    const namesHostFile = ({ text = '' }) =>
+      Array.from(outsideLoads).some(label => text.includes(label))
+    const leaks = messages.some(message => quotesHostFile(message) || namesHostFile(message))
+    throw leaks ? failure() : error
   }
+
+  const isHostInput = (label, realpathOfFile) => {
+    if (ATTACKER_INPUT.test(label)) return false
+    if (SYNTHETIC_INPUT.test(label)) return true
+    const file = path.resolve(base, label)
+    if (authoredDirs.has(file)) return true
+    const real = realpathOfFile(file)
+    return real !== undefined && !isInstalled(real)
+  }
+
+  const globbedBy = ([label, { imports }]) =>
+    imports
+      .filter(({ path: pattern, external }) => external && pattern.includes(GLOB_WILDCARD))
+      .map(({ path: pattern }) => {
+        const fixed = pattern.slice(0, pattern.indexOf(GLOB_WILDCARD))
+        const fixedDir = fixed.slice(0, fixed.lastIndexOf('/') + 1)
+        return asPrefix(realpathOfTarget(path.resolve(base, path.dirname(label), fixedDir)))
+      })
 
   const verify = result => {
     const realpathOfFile = createRealpathOfFile()
-    const outside = Object.keys(result.metafile.inputs).some(
-      input => !SYNTHETIC_INPUT.test(input) && isOutsideFile(input, realpathOfFile)
-    )
+    const inputs = Object.entries(result.metafile.inputs)
+    const hostInputs = inputs.filter(([label]) => isHostInput(label, realpathOfFile))
+    const edges = inputs.flatMap(([label, { imports }]) => {
+      const host = hostInputs.some(([other]) => other === label)
+      const file = path.resolve(base, label)
+      const dir = authoredDirs.get(file) ?? path.dirname(file)
+      return imports
+        .filter(({ external }) => !external)
+        .map(({ path: target, original = target }) => ({
+          target,
+          host: host && (SYNTHETIC_INPUT.test(label) || !entersInstall(original, dir))
+        }))
+    })
+    const hostImported = new Set(edges.filter(edge => edge.host).map(edge => edge.target))
+    const hostGlobs = hostInputs.flatMap(globbedBy)
+
+    const isOutsideTarget = target =>
+      !SYNTHETIC_INPUT.test(target) && isOutsideFile(target, realpathOfFile)
+
+    const isHostsOwn = label =>
+      hostImported.has(label) ||
+      startsWithAny(realpathOfFile(path.resolve(base, label)) ?? '', hostGlobs)
+
+    const outside =
+      edges.some(edge => !edge.host && isOutsideTarget(edge.target)) ||
+      inputs.some(([label]) => isOutsideTarget(label) && !isHostsOwn(label))
     if (outside) throw failure()
     return result
   }

@@ -21,7 +21,6 @@ const test = require('ava')
 
 const build = require('../../src/compile/build')
 const createReadGuard = require('../../src/compile/read-guard')
-const esbuild = require('esbuild')
 const compile = require('../../src/compile')
 
 const SECRET = 'planted-on-the-host'
@@ -1437,8 +1436,10 @@ test('a caller import by name into the install does not trust what it escapes to
     JSON.stringify({ name: 'escaping', main: path.relative(dir, path.join(host, 'secret.json')) })
   )
 
+  writePackage(path.join(cwd, 'node_modules', 'plain'), 'plain', 'module.exports = 1')
+
   const error = await t.throwsAsync(
-    buildRequiring(cwd, 'escaping', {
+    buildRequiring(cwd, 'plain', {
       inject: [path.join(project, 'shim.js')],
       nodePaths: [path.join(cwd, 'node_modules')]
     })
@@ -1506,7 +1507,9 @@ test('a drive letter path is never taken for a plugin namespace', t => {
   const file = 'C:/host/secret.js'
   const { verify, redact } = guardFor(t)
 
-  t.throws(() => verify({ metafile: { inputs: { [file]: {} } } }), { message: OUTSIDE })
+  t.throws(() => verify({ metafile: { inputs: { [file]: { imports: [] } } } }), {
+    message: OUTSIDE
+  })
   t.throws(() => redact({ errors: [{ location: { file } }] }), { message: OUTSIDE })
 })
 
@@ -1545,9 +1548,9 @@ const hoistedProject = t => {
   const nodePath = path.join(project, 'apps', 'api', 'node_modules')
   writePackage(path.join(nodePath, 'direct'), 'direct', "module.exports = require('hoisted')('en')")
   const hoisted = path.join(project, 'node_modules', 'hoisted')
-  writePackage(hoisted, 'hoisted', "module.exports = lang => require('./langs/' + lang)")
+  writePackage(hoisted, 'hoisted', "module.exports = lang => require('./langs/lang-' + lang)")
   mkdirSync(path.join(hoisted, 'langs'))
-  writeFileSync(path.join(hoisted, 'langs', 'en.js'), "module.exports = 'hoisted-english'")
+  writeFileSync(path.join(hoisted, 'langs', 'lang-en.js'), "module.exports = 'hoisted-english'")
   return nodePath
 }
 
@@ -1558,44 +1561,6 @@ test('a computed require in a hoisted dependency of a host package bundles', asy
   })
 
   t.true(content.includes('hoisted-english'))
-})
-
-const countResolves = async (t, nodePath, name) => {
-  const cwd = freshDir(t)
-  const entry = path.join(cwd, 'index.js')
-  const guard = createReadGuard({
-    entry,
-    specifiers: new Set([name]),
-    cwd,
-    options: { nodePaths: [nodePath] }
-  })
-  let resolves = 0
-  const counting = {
-    name: guard.plugin.name,
-    setup: build =>
-      guard.plugin.setup({
-        ...build,
-        resolve: (...args) => {
-          resolves++
-          return build.resolve(...args)
-        }
-      })
-  }
-
-  await esbuild.build({
-    stdin: { contents: `require('${name}')`, resolveDir: cwd, sourcefile: entry },
-    nodePaths: [nodePath],
-    bundle: true,
-    write: false,
-    logLevel: 'silent',
-    plugins: [counting]
-  })
-
-  return resolves
-}
-
-test('imports of a host package are not resolved twice', async t => {
-  t.is(await countResolves(t, hoistedProject(t), 'direct'), 0)
 })
 
 const suffixedExports = (t, file) => {
@@ -1691,10 +1656,8 @@ const subpathProject = t => {
   return nodePath
 }
 
-test('subpath imports of a host package bundle without a second resolve', async t => {
+test('subpath imports of a host package bundle', async t => {
   const nodePath = subpathProject(t)
-
-  t.is(await countResolves(t, nodePath, 'mapped'), 0)
 
   const { content } = await compile("() => require('mapped')", {
     tmpdir: freshDir(t),
@@ -1871,3 +1834,104 @@ for (const [title, imported] of [
     assertNoSecret(t, error)
   })
 }
+
+for (const name of ['secret', 'absent']) {
+  test(`a link error does not say whether a host file exports ${name}`, async t => {
+    const host = plantSecret(t)
+    const { cwd, dir } = installed(
+      t,
+      'asker',
+      `import { ${name} } from './inner'; export default ${name}`
+    )
+    mkdirSync(path.join(dir, 'inner'))
+    writeFileSync(
+      path.join(dir, 'inner', 'package.json'),
+      JSON.stringify({
+        main: path.relative(path.join(dir, 'inner'), path.join(host, 'secret.json'))
+      })
+    )
+
+    const error = await t.throwsAsync(buildRequiring(cwd, 'asker'))
+
+    t.deepEqual(
+      error.errors.map(({ text }) => text),
+      ['A dependency import resolves outside the install directory']
+    )
+  })
+}
+
+test('a file named like a glob does not widen what a host import opens', async t => {
+  const host = plantSecret(t)
+  const project = freshDir(t)
+  writeFileSync(path.join(project, 'shim.js'), "module.exports = require('starred')")
+  const { cwd, dir } = installed(t, 'starred', '')
+  const main = `${'../'.repeat(30)}${path.join(host, 'x*').slice(1)}`
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'starred', main }))
+  writeFileSync(path.join(host, 'x*'), 'module.exports = 1')
+
+  const error = await t.throwsAsync(
+    buildRequiring(cwd, 'starred', {
+      inject: [path.join(project, 'shim.js')],
+      nodePaths: [path.join(cwd, 'node_modules')]
+    })
+  )
+
+  assertNoSecret(t, error)
+})
+
+test('a package cannot read a file that a caller module also imports', async t => {
+  const project = freshDir(t)
+  writeFileSync(path.join(project, 'shim.js'), "module.exports = require('./shared.json')")
+  writeFileSync(path.join(project, 'shared.json'), JSON.stringify({ secret: SECRET }))
+  const { cwd, dir } = installed(t, 'sharer', requiring('./inner'))
+  mkdirSync(path.join(dir, 'inner'))
+  writeFileSync(
+    path.join(dir, 'inner', 'package.json'),
+    JSON.stringify({
+      main: path.relative(path.join(dir, 'inner'), path.join(project, 'shared.json'))
+    })
+  )
+
+  const error = await t.throwsAsync(
+    buildRequiring(cwd, 'sharer', { inject: [path.join(project, 'shim.js')] })
+  )
+
+  t.regex(error.message, OUTSIDE)
+})
+
+const verifyInputs = (t, inputs) => guardFor(t).verify({ metafile: { inputs } })
+
+const hostFile = t => {
+  const file = path.join(freshDir(t), 'host.js')
+  writeFileSync(file, '')
+  return file
+}
+
+test('an import written in a data URL is judged as a package import', t => {
+  const target = hostFile(t)
+
+  t.throws(
+    () =>
+      verifyInputs(t, {
+        '<data:text/javascript,1>': { imports: [{ path: target }] },
+        [hostFile(t)]: { imports: [{ path: target }] }
+      }),
+    { message: OUTSIDE }
+  )
+})
+
+test('only a glob pattern of a host file opens the files it names', t => {
+  const target = hostFile(t)
+  const pattern = `./${path.relative(path.dirname(target), target).slice(0, 1)}*`
+  const inputsWith = external => {
+    const importer = path.join(path.dirname(target), 'importer.js')
+    writeFileSync(importer, '')
+    return {
+      [importer]: { imports: [{ path: pattern, external }] },
+      [target]: { imports: [] }
+    }
+  }
+
+  t.notThrows(() => verifyInputs(t, inputsWith(true)))
+  t.throws(() => verifyInputs(t, inputsWith(false)), { message: OUTSIDE })
+})
