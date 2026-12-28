@@ -207,15 +207,13 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   })
 
   const isPackageFile = file => startsWithAny(file, packageDirs)
+  const isCallerConfigured = file => callerFiles.has(file) || isWithin(file, configuredRoots())
   const isCallerSource = file =>
     file !== undefined &&
     !isPackageFile(file) &&
-    (callerFiles.has(file) ||
-      isWithin(file, configuredRoots()) ||
-      startsWithAny(file, nodePathPrefixes()))
+    (isCallerConfigured(file) || startsWithAny(file, nodePathPrefixes()))
 
-  const isAllowed = file =>
-    isReadable(file) || callerFiles.has(file) || isWithin(file, configuredRoots())
+  const isAllowed = file => isReadable(file) || isCallerConfigured(file)
 
   const isHostImport = ({ importer, resolveDir }) =>
     !importer || isCallerSource(importer) || (resolveDir && !isInstalled(asPrefix(resolveDir)))
