@@ -2585,3 +2585,21 @@ test('a caller plugin turning source maps on keeps them checked', async t => {
   t.regex(error.message, OUTSIDE)
   assertNoSecret(t, error)
 })
+
+test('an installed package cannot bundle a member of a zip it ships', async t => {
+  const { cwd, dir } = installed(t, 'archived', requiring('./own.zip/member.json'))
+  writeFileSync(path.join(dir, 'member.json'), '"zipped"')
+  execFileSync('zip', ['-q', 'own.zip', 'member.json'], { cwd: dir })
+  rmSync(path.join(dir, 'member.json'))
+
+  await t.throwsAsync(buildRequiring(cwd, 'archived'), { message: OUTSIDE })
+})
+
+test('a file named like a miscased node_modules is not a directory of packages', async t => {
+  const { cwd, dir } = installed(t, 'named', requiring('./NODE_MODULES'))
+  writeFileSync(path.join(dir, 'NODE_MODULES'), "module.exports = 'own-file'")
+
+  const { outputFiles } = await buildRequiring(cwd, 'named')
+
+  t.true(outputFiles[0].text.includes('own-file'))
+})
