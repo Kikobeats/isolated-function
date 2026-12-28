@@ -172,7 +172,7 @@ A file inside a package goes after the version, the same way as without one: `re
 
 The hosted code and its dependencies are bundled into a single file with [esbuild](https://esbuild.github.io/) before execution.
 
-esbuild runs on the host, before the code is isolated, so the bundle reads only the directory the dependencies are installed into and the `nodePaths` directories. An import inside an installed package that resolves anywhere else, through an absolute path, a `..` that leaves the directory, a symlink or a package installed in an outer directory, fails the build without reading the file. Files the `esbuild` option adds, such as `inject`, and what they import are yours and are not checked. The guard needs esbuild's real paths, so `preserveSymlinks` is always off.
+esbuild runs on the host, before the code is isolated, so the bundle reads only the directory the dependencies are installed into and the `nodePaths` directories. An import inside an installed package that resolves anywhere else, through an absolute path, a `..` that leaves the directory, a symlink or a package installed in an outer directory, fails the build without bundling the file, and the error never quotes it. Files you add through the `esbuild` option, with `inject`, `alias`, `nodePaths` or a plugin's `onResolve`, and what they import are yours and are not checked, so a plugin is trusted with every path it returns. `preserveSymlinks` and `sourcesContent` are always off, so loaded paths are real paths and source maps carry no file contents, and esbuild prints nothing unless you set `logLevel`.
 
 Dependencies are installed into a shared persistent directory and reused across invocations, so only the first call that requires a given package pays the install cost.
 

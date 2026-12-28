@@ -19,7 +19,11 @@ const MINIFY = (() => {
       }
 })()
 
-const GUARDED = Object.freeze({})
+class CallerResolve {
+  constructor (pluginData) {
+    this.pluginData = pluginData
+  }
+}
 
 const literalSpecifiers = content => {
   const specifiers = new Set()
@@ -31,6 +35,8 @@ const isRuntimeModule = specifier => specifier.startsWith('node:') || isBuiltinM
 
 const isPathSpecifier = specifier =>
   path.isAbsolute(specifier) || /^\.\.?(?:[\\/]|$)/.test(specifier)
+
+const climbsOut = specifier => path.posix.normalize(specifier).split('/')[0] === '..'
 
 const realpathOf = file => {
   try {
@@ -46,102 +52,180 @@ const prefixesOf = dirs =>
     return real ? [...new Set([asPrefix(path.resolve(dir)), asPrefix(real)])] : []
   })
 
-const END = Symbol('end')
-
-const trieOf = prefixes => {
-  const root = new Map()
-  for (const prefix of prefixes) {
-    let node = root
-    for (const char of prefix) {
-      if (node.has(END)) break
-      if (!node.has(char)) node.set(char, new Map())
-      node = node.get(char)
-    }
-    node.clear()
-    node.set(END, true)
-  }
-  return root
-}
-
 const escapeChar = char => (/[\\^$.*+?()[\]{}|/-]/.test(char) ? `\\${char}` : char)
 
-const divergingFrom = node => {
-  const chars = [...node.keys()]
-  const branches = ['$', `[^${chars.map(escapeChar).join('')}]`]
-  for (const [char, child] of node) {
-    if (!child.has(END)) branches.push(`${escapeChar(char)}${divergingFrom(child)}`)
+const literal = chars => chars.map(escapeChar).join('')
+
+const divergingWithin = chars => {
+  if (chars.length === 1) return `$|[^${literal(chars)}]`
+  const head = chars.slice(0, chars.length >> 1)
+  return `${divergingWithin(head)}|(${literal(head)}(?:${divergingWithin(
+    chars.slice(head.length)
+  )}))`
+}
+
+const sharedLength = ([first, ...rest]) => {
+  let length = 0
+  while (length < first.length && rest.every(chars => chars[length] === first[length])) length++
+  return length
+}
+
+const isExhausted = tails => tails.some(tail => tail.length === 0)
+
+const divergingFrom = prefixes => {
+  const length = sharedLength(prefixes)
+  if (length > 0) {
+    const shared = prefixes[0].slice(0, length)
+    const tails = prefixes.map(chars => chars.slice(length))
+    const within = divergingWithin(shared)
+    return isExhausted(tails) ? within : `${within}|(${literal(shared)}(?:${divergingFrom(tails)}))`
   }
-  return `(?:${branches.join('|')})`
+  const heads = [...new Set(prefixes.map(([head]) => head))]
+  const branches = heads.flatMap(head => {
+    const tails = prefixes.filter(chars => chars[0] === head).map(chars => chars.slice(1))
+    return isExhausted(tails) ? [] : [`${escapeChar(head)}(?:${divergingFrom(tails)})`]
+  })
+  return [`$|[^${literal(heads)}]`, ...branches].join('|')
 }
 
 const outsideOf = prefixes =>
-  prefixes.length ? new RegExp(`^${divergingFrom(trieOf(prefixes))}`) : /.*/
+  prefixes.length ? new RegExp(`^(?:${divergingFrom(prefixes.map(prefix => [...prefix]))})`) : /.*/
 
 const refuse = text => ({ errors: [{ text }] })
 
 const OUTSIDE = 'resolves outside the install directory'
 
-const guardReads = ({ entry, specifiers, cwd, nodePaths }) => ({
-  name: 'isolated-function:guard-reads',
-  setup (build) {
-    const readable = prefixesOf([cwd, ...nodePaths])
-    const isReadable = file => readable.some(prefix => file.startsWith(prefix))
-    const isCallerFile = ({ importer, namespace }) =>
-      namespace !== 'file' || !path.isAbsolute(importer) || !isReadable(importer)
-    const callerFiles = new Set()
+const createReadGuard = ({ entry, specifiers, cwd, options }) => {
+  const base = options.absWorkingDir ?? process.cwd()
+  const readable = prefixesOf([
+    cwd,
+    ...(options.nodePaths ?? []).map(dir => path.resolve(base, dir))
+  ])
+  const isReadable = file => readable.some(prefix => file.startsWith(prefix))
+  const callerFiles = new Set(
+    options.tsconfig ? [realpathOf(path.resolve(base, options.tsconfig))] : []
+  )
+  const aliases = Object.keys(options.alias ?? {})
 
-    const resolveForCaller = async args => {
-      const resolved = await build.resolve(args.path, {
-        importer: args.importer,
-        kind: args.kind,
-        namespace: args.namespace,
-        resolveDir: args.resolveDir,
-        with: args.with,
-        pluginData: GUARDED
+  const isCallerFile = ({ importer, namespace }) =>
+    namespace !== 'file' || !path.isAbsolute(importer) || !isReadable(importer)
+
+  const isCallerAlias = specifier =>
+    !specifier.split('/').includes('..') &&
+    aliases.some(alias => specifier === alias || specifier.startsWith(`${alias}/`))
+
+  const leavesInstall = ({ path: specifier, resolveDir }) =>
+    isPathSpecifier(specifier)
+      ? !isReadable(path.resolve(resolveDir, specifier))
+      : climbsOut(specifier)
+
+  const trust = ({ path: file, namespace, external }) => {
+    if (file && !external && (namespace || 'file') === 'file') callerFiles.add(file)
+  }
+
+  const trustCallerPlugin = plugin => ({
+    name: plugin.name,
+    setup: build =>
+      plugin.setup({
+        ...build,
+        onResolve: (filter, callback) =>
+          build.onResolve(filter, async args => {
+            const resolved = await callback(
+              args.pluginData instanceof CallerResolve
+                ? { ...args, pluginData: args.pluginData.pluginData }
+                : args
+            )
+            if (resolved) trust(resolved)
+            return resolved
+          })
       })
-      if (resolved.errors.length) return
-      if (!resolved.external && resolved.namespace === 'file') callerFiles.add(resolved.path)
-      return resolved
-    }
+  })
 
-    build.onResolve({ filter: /.*/ }, args => {
-      if (args.pluginData === GUARDED || isRuntimeModule(args.path)) return
-      const fromEntry = args.importer === entry
-      if (fromEntry && !specifiers.has(args.path)) {
-        return refuse(`Dependency '${args.path}' must be required with a string literal`)
+  const plugin = {
+    name: 'isolated-function:guard-reads',
+    setup (build) {
+      const resolveForCaller = async args => {
+        const resolved = await build.resolve(args.path, {
+          importer: args.importer,
+          kind: args.kind,
+          namespace: args.namespace,
+          resolveDir: args.resolveDir,
+          with: args.with,
+          pluginData: new CallerResolve(args.pluginData)
+        })
+        if (resolved.errors.length) return
+        trust(resolved)
+        return resolved
       }
-      if (!fromEntry && isCallerFile(args)) return resolveForCaller(args)
-      if (isPathSpecifier(args.path) && !isReadable(path.resolve(args.resolveDir, args.path))) {
-        return refuse(`Dependency '${args.path}' ${OUTSIDE}`)
-      }
+
+      build.onResolve({ filter: /.*/ }, args => {
+        if (args.pluginData instanceof CallerResolve || isRuntimeModule(args.path)) return
+        const fromEntry = args.importer === entry
+        if (fromEntry && !specifiers.has(args.path)) {
+          return refuse(`Dependency '${args.path}' must be required with a string literal`)
+        }
+        if (isCallerAlias(args.path) || (!fromEntry && isCallerFile(args))) {
+          return resolveForCaller(args)
+        }
+        if (leavesInstall(args)) return refuse(`Dependency '${args.path}' ${OUTSIDE}`)
+      })
+
+      build.onLoad({ filter: outsideOf(readable), namespace: 'file' }, args =>
+        callerFiles.has(args.path) ? undefined : refuse(`A dependency import ${OUTSIDE}`)
+      )
+    }
+  }
+
+  const quotesHostFile = ({ location, notes = [] }) =>
+    [location, ...notes.map(note => note.location)].some(quoted => {
+      if (!quoted) return false
+      const file = path.resolve(base, quoted.file)
+      const real = realpathOf(file)
+      return (
+        real !== undefined && !isReadable(real) && !callerFiles.has(file) && !callerFiles.has(real)
+      )
     })
 
-    build.onLoad({ filter: outsideOf(readable), namespace: 'file' }, args =>
-      callerFiles.has(args.path) ? undefined : refuse(`A dependency import ${OUTSIDE}`)
-    )
+  const redact = error => {
+    const messages = [...(error.errors ?? []), ...(error.warnings ?? [])]
+    if (!messages.some(quotesHostFile)) throw error
+    const text = `A dependency import ${OUTSIDE}`
+    throw Object.assign(new Error(`Build failed: ${text}`), { errors: [{ text }], warnings: [] })
   }
-})
+
+  return { plugin, trustCallerPlugin, redact }
+}
 
 module.exports = ({ content, cwd, nodePaths = [], esbuild: esbuildOpts = {} } = {}) => {
   const entry = path.resolve(cwd, ENTRY)
-  return esbuild.build({
+  const options = {
     bundle: true,
     write: false,
     platform: 'node',
     legalComments: 'eof',
     target: 'node24',
+    logLevel: 'silent',
     nodePaths,
     ...MINIFY,
     ...esbuildOpts,
     preserveSymlinks: false,
+    sourcesContent: false,
     stdin: {
       contents: content,
       resolveDir: path.dirname(entry),
       sourcefile: ENTRY
-    },
-    plugins: [
-      guardReads({ entry, specifiers: literalSpecifiers(content), cwd, nodePaths }),
-      ...(esbuildOpts.plugins ?? [])
-    ]
+    }
+  }
+  const guard = createReadGuard({
+    entry,
+    specifiers: literalSpecifiers(content),
+    cwd,
+    options
   })
+  return esbuild
+    .build({
+      ...options,
+      plugins: [guard.plugin, ...(esbuildOpts.plugins ?? []).map(guard.trustCallerPlugin)]
+    })
+    .catch(guard.redact)
 }
