@@ -212,6 +212,15 @@ test('an installed package bundles a package from nodePaths', async t => {
   t.true(outputFiles[0].text.includes('shared'))
 })
 
+test('directories that do not exist are ignored', async t => {
+  const missing = path.join(freshDir(t), 'missing')
+
+  await t.notThrowsAsync(build({ content: 'module.exports = 1', cwd: missing }))
+  await t.notThrowsAsync(
+    build({ content: 'module.exports = 1', cwd: freshDir(t), nodePaths: [missing] })
+  )
+})
+
 test('an optional missing require inside an installed package still builds', async t => {
   const { cwd } = installed(
     t,
@@ -582,7 +591,7 @@ test('a source map cannot copy a host file into the bundle', async t => {
   t.false(Buffer.from(inline, 'base64').toString().includes(SECRET))
 })
 
-test('esbuild does not print host file lines on stderr', t => {
+test('a failed build prints nothing on stderr', t => {
   const script = `
     const build = require(${JSON.stringify(require.resolve('../../src/compile/build'))})
     build({ content: "module.exports = require('nope')", cwd: process.cwd() }).catch(() => {})

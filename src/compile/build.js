@@ -44,7 +44,7 @@ const realpathOf = file => {
   } catch {}
 }
 
-const asPrefix = dir => (dir.endsWith(path.sep) ? dir : `${dir}${path.sep}`)
+const asPrefix = dir => path.join(dir, path.sep)
 
 const prefixesOf = dirs =>
   dirs.flatMap(dir => {
