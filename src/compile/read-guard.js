@@ -44,7 +44,6 @@ const withoutSuffix = specifier => specifier.replace(/(?<=.)[?#].*$/s, '')
 const packageName = specifier => {
   const segments = specifier.split('/')
   const name = segments.slice(0, specifier.startsWith('@') ? 2 : 1)
-  if (name.some(segment => segment === '' || segment === '.' || segment === '..')) return
   return name.join('/')
 }
 
@@ -134,8 +133,8 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const isAllowed = file => isReadable(file) || isCallerPath(file)
 
-  const isCallerImport = ({ importer, namespace, resolveDir }) =>
-    namespace !== 'file' || !isInstalled(importer) || !isInstalled(asPrefix(resolveDir))
+  const isCallerImport = ({ importer, resolveDir }) =>
+    !importer || !isInstalled(asPrefix(resolveDir))
 
   const entersInstall = ({ path: specifier, resolveDir }) => {
     const key = aliasKey(specifier)
