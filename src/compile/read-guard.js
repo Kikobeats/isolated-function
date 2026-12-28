@@ -202,6 +202,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const callerFiles = new Set()
   const authoredDirs = new Map()
   const outsideLoads = new Set()
+  const aliasedSubpaths = new Set()
   let live = options
 
   const nodePaths = () => (live.nodePaths ?? []).map(dir => path.resolve(base, dir))
@@ -212,8 +213,8 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const aliasFile = file => {
     const extensions = live.resolveExtensions ?? DEFAULT_RESOLVE_EXTENSIONS
-    const candidates = [file, ...extensions.map(extension => file + extension)]
-    return candidates.find(existsSync) ?? file
+    if (isFile(file)) return file
+    return extensions.map(extension => file + extension).find(isFile) ?? file
   }
 
   const aliasedPath = target => {
@@ -241,7 +242,8 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   })
 
   const isPackageFile = file => startsWithAny(file, packageDirs)
-  const isCallerConfigured = file => callerFiles.has(file) || isWithin(file, configuredRoots())
+  const isCallerConfigured = file =>
+    callerFiles.has(file) || isWithin(file, configuredRoots()) || isWithin(file, aliasedSubpaths)
   const isCallerSource = file =>
     file !== undefined &&
     !isPackageFile(file) &&
@@ -252,11 +254,22 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const isHostImport = ({ importer, resolveDir }) =>
     !importer || isCallerSource(importer) || (resolveDir && !isInstalled(asPrefix(resolveDir)))
 
-  const aliasedTarget = specifier => {
-    const [key] = Object.keys(live.alias ?? {})
+  const aliasKeyOf = specifier =>
+    Object.keys(live.alias ?? {})
       .filter(pattern => matchesPattern(specifier, pattern))
-      .sort((one, other) => other.length - one.length)
+      .sort((one, other) => other.length - one.length)[0]
+
+  const aliasedTarget = specifier => {
+    const key = aliasKeyOf(specifier)
     return key ? { target: live.alias[key] + specifier.slice(key.length), from: base } : {}
+  }
+
+  const trustAliasedSubpath = specifier => {
+    const key = aliasKeyOf(specifier)
+    if (!key || !isPathSpecifier(live.alias[key])) return
+    const directory = path.resolve(base, live.alias[key])
+    const file = realpathOfTarget(aliasFile(directory + specifier.slice(key.length)))
+    if (file.startsWith(asPrefix(realpathOfTarget(directory)))) aliasedSubpaths.add(file)
   }
 
   const packageDirOf = (from, name) => {
@@ -287,6 +300,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   const leavesInstall = ({ path: specifier, resolveDir }) =>
     VIRTUAL_SEGMENT.test(specifier) ||
+    goesThroughMiscasedNodeModules(specifier) ||
     [specifier, specifier.replaceAll('\\', '/')]
       .flatMap(spelling => [spelling, withoutSuffix(spelling)])
       .some(candidate =>
@@ -298,8 +312,19 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const isExternal = specifier =>
     (live.external ?? []).some(pattern => matchesPattern(specifier, pattern))
 
+  const passedThrough = new Set()
+
   const trust = ({ path: file, namespace, external }) => {
-    if (!external && (namespace || 'file') === 'file') callerFiles.add(file)
+    if (!external && (namespace || 'file') === 'file' && !passedThrough.has(file)) {
+      callerFiles.add(file)
+    }
+  }
+
+  const resolveForPlugin = build => async (specifier, options) => {
+    const result = await build.resolve(specifier, options)
+    const resolveDir = options?.resolveDir
+    if (resolveDir && isInstalled(asPrefix(resolveDir))) passedThrough.add(result.path)
+    return result
   }
 
   const entryPointSpecifier = specifier =>
@@ -312,6 +337,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     setup: build =>
       plugin.setup({
         ...build,
+        resolve: resolveForPlugin(build),
         onResolve: (filter, callback) =>
           build.onResolve(filter, async args => {
             const resolved = await callback(args)
@@ -385,6 +411,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
           }
         }
         if (isExternal(args.path)) return
+        trustAliasedSubpath(args.path)
         if (!fromEntry && isHostImport(args)) return
         if (leavesInstall(args)) return refuse(`Dependency '${args.path}'`)
       })

@@ -900,20 +900,6 @@ test('a suffix cannot smuggle a host path past the path check', async t => {
   t.is(messages[0], messages[1])
 })
 
-test('an alias to a directory does not expose a file named after it', async t => {
-  const host = plantSecret(t)
-  mkdirSync(path.join(host, 'secret'))
-  const { cwd, dir } = installed(t, 'sibling', requiring('./link.json'))
-  symlinkSync(path.join(host, 'secret.json'), path.join(dir, 'link.json'))
-
-  const error = await t.throwsAsync(
-    buildRequiring(cwd, 'sibling', { alias: { scope: path.join(host, 'secret') } })
-  )
-
-  t.regex(error.message, OUTSIDE)
-  assertNoSecret(t, error)
-})
-
 test('an alias given without an extension reaches its file', async t => {
   const shim = callerModule(t)
   const { cwd } = installed(t, 'uses-bare-shim', requiring('shim'))
@@ -3006,4 +2992,215 @@ test('a warning in a file a caller file imports does not fail the build', async 
   })
 
   t.true(outputFiles[0].text.includes('helper-value'))
+})
+
+const fileBesideDirectory = t => {
+  const dir = freshDir(t)
+  writeFileSync(path.join(dir, 'config.js'), "module.exports = 'config-file'")
+  mkdirSync(path.join(dir, 'config'))
+  writeFileSync(path.join(dir, 'config', 'other.js'), "module.exports = 'config-other'")
+  writeFileSync(path.join(dir, 'config', 'private.json'), JSON.stringify(SECRET))
+  return dir
+}
+
+test('an alias to a file with a directory of the same name builds the file', async t => {
+  const own = fileBesideDirectory(t)
+
+  const { outputFiles } = await build({
+    content: "module.exports = [require('cfg'), require('cfg/other')]",
+    cwd: freshDir(t),
+    esbuild: { alias: { cfg: path.join(own, 'config') } }
+  })
+
+  t.true(outputFiles[0].text.includes('config-file'))
+  t.true(outputFiles[0].text.includes('config-other'))
+})
+
+test('an alias to a file does not trust the directory beside it', async t => {
+  const own = fileBesideDirectory(t)
+  const { cwd, dir } = installed(t, 'beside', requiring('./link.json'))
+  symlinkSync(path.join(own, 'config', 'private.json'), path.join(dir, 'link.json'))
+
+  const error = await t.throwsAsync(
+    buildRequiring(cwd, 'beside', { alias: { cfg: path.join(own, 'config') } })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('an alias subpath cannot climb out of its directory', async t => {
+  const own = fileBesideDirectory(t)
+  writeFileSync(path.join(own, 'outer.json'), JSON.stringify(SECRET))
+  const { cwd, dir } = installed(t, 'climber', requiring('./link.json'))
+  symlinkSync(path.join(own, 'outer.json'), path.join(dir, 'link.json'))
+
+  const error = await t.throwsAsync(
+    build({
+      content: "module.exports = [require('cfg/../outer.json'), require('climber')]",
+      cwd,
+      esbuild: { alias: { cfg: path.join(own, 'config') } }
+    })
+  )
+
+  assertNoSecret(t, error)
+})
+
+const escaping = (t, name, { manifest, index = 'module.exports = 1' }) => {
+  const host = plantSecret(t)
+  const { cwd, dir } = installed(t, name, index)
+  const target = path.relative(dir, path.join(host, 'secret.json'))
+  writeFileSync(path.join(dir, 'package.json'), manifest(target))
+  return { host, cwd, dir, target }
+}
+
+const json = value => JSON.stringify(value)
+
+const passThrough = filter => ({
+  name: 'pass-through',
+  setup: ({ onResolve, resolve }) =>
+    onResolve({ filter }, async ({ path: specifier, kind, resolveDir, pluginData }) => {
+      if (pluginData === 'seen') return
+      const { path: file, errors } = await resolve(specifier, {
+        kind,
+        resolveDir,
+        pluginData: 'seen'
+      })
+      return errors.length ? { errors } : { path: file }
+    })
+})
+
+for (const [title, manifest, specifier] of [
+  ['main', target => json({ main: target }), 'passed'],
+  [
+    'percent encoded export',
+    target => json({ exports: `./${target.replaceAll('..', '%2e%2e')}` }),
+    'passed'
+  ],
+  ['main after a no-break space', target => `{\u00a0"main":${json(target)}}`, 'passed']
+]) {
+  test(`a plugin passing resolutions through does not trust a package ${title}`, async t => {
+    const { cwd } = escaping(t, 'passed', { manifest })
+
+    const error = await t.throwsAsync(
+      buildRequiring(cwd, specifier, { plugins: [passThrough(/^passed/)] })
+    )
+
+    t.regex(error.message, OUTSIDE)
+    assertNoSecret(t, error)
+  })
+}
+
+test('a plugin resolving from a directory of its own keeps that file trusted', async t => {
+  const own = freshDir(t)
+  writeFileSync(path.join(own, 'helper.js'), "module.exports = 'own-helper'")
+  const fromOwn = {
+    name: 'from-own',
+    setup: ({ onResolve, resolve }) =>
+      onResolve({ filter: /^helper$/ }, async ({ kind, pluginData }) => {
+        if (pluginData === 'seen') return
+        const { path: file } = await resolve('./helper', {
+          kind,
+          resolveDir: own,
+          pluginData: 'seen'
+        })
+        return { path: file }
+      })
+  }
+
+  const { outputFiles } = await build({
+    content: requiring('helper'),
+    cwd: freshDir(t),
+    esbuild: { plugins: [fromOwn] }
+  })
+
+  t.true(outputFiles[0].text.includes('own-helper'))
+})
+
+test('a main that stays inside the install directory builds', async t => {
+  const { cwd, dir } = installed(t, 'sideways', 'module.exports = 1')
+  writeFileSync(path.join(dir, 'package.json'), json({ main: '../shared.js' }))
+  writeFileSync(path.join(cwd, 'node_modules', 'shared.js'), "module.exports = 'sideways-main'")
+
+  const { outputFiles } = await buildRequiring(cwd, 'sideways')
+
+  t.true(outputFiles[0].text.includes('sideways-main'))
+})
+
+test('a miscased node_modules specifier is refused before it is loaded', async t => {
+  const { cwd, dir } = installed(t, 'cased', "require.resolve('../../NODE_MODULES/cased/x')")
+  writeFileSync(path.join(dir, 'x.js'), '')
+
+  await t.throwsAsync(buildRequiring(cwd, 'cased'), { message: OUTSIDE })
+})
+
+test('a caller # import cannot follow a package link out', async t => {
+  const host = plantSecret(t)
+  const { cwd, dir } = installed(t, 'hash-linked', 'module.exports = 1')
+  symlinkSync(path.join(host, 'secret.json'), path.join(dir, 'link.json'))
+  writeFileSync(
+    path.join(cwd, 'package.json'),
+    json({ imports: { '#dep': 'hash-linked/link.json' } })
+  )
+  writeFileSync(path.join(cwd, 'shim.js'), 'export const injected = require("#dep")')
+
+  const error = await t.throwsAsync(
+    build({
+      content: 'module.exports = injected',
+      cwd,
+      esbuild: { inject: [path.join(cwd, 'shim.js')] }
+    })
+  )
+
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
+})
+
+test('an injected package is not trusted through a link', async t => {
+  const host = plantSecret(t)
+  const { cwd, dir } = installed(t, 'inject-linked', 'module.exports = 1')
+  rmSync(path.join(dir, 'index.js'))
+  symlinkSync(path.join(host, 'secret.json'), path.join(dir, 'index.js'))
+
+  const error = await t.throwsAsync(
+    build({
+      content: 'module.exports = 1',
+      cwd,
+      esbuild: { inject: ['inject-linked'], absWorkingDir: cwd }
+    })
+  )
+
+  assertNoSecret(t, error)
+})
+
+test('a package main may point into a nodePaths directory', async t => {
+  const shared = freshDir(t)
+  writeFileSync(path.join(shared, 'lib.js'), "module.exports = 'shared-main'")
+  const { cwd, dir } = installed(t, 'to-shared', 'module.exports = 1')
+  writeFileSync(
+    path.join(dir, 'package.json'),
+    json({ main: path.relative(dir, path.join(shared, 'lib.js')) })
+  )
+
+  const { outputFiles } = await build({
+    content: requiring('to-shared'),
+    cwd,
+    nodePaths: [shared]
+  })
+
+  t.true(outputFiles[0].text.includes('shared-main'))
+})
+
+test('an alias naming a file is that file, not one with a second extension', async t => {
+  const own = freshDir(t)
+  writeFileSync(path.join(own, 'shim.js'), "module.exports = 'exact-file'")
+  writeFileSync(path.join(own, 'shim.js.json'), '"longer-file"')
+
+  const { outputFiles } = await build({
+    content: requiring('shim'),
+    cwd: freshDir(t),
+    esbuild: { alias: { shim: path.join(own, 'shim.js') } }
+  })
+
+  t.true(outputFiles[0].text.includes('exact-file'))
 })
