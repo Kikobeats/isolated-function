@@ -14,7 +14,9 @@ const PLAIN_RELATIVE_PATH = /^(?:\.\.?\/|[\w@+-][\w.@+-]*\/)*[\w@+-][\w.@+-]*(?:
 
 const VIRTUAL_SEGMENT = /(?:^|[\\/])(?:__virtual__|\$\$virtual)(?:[\\/]|$)/
 
-const SYNTHETIC_INPUT = /^(?:<|\(disabled\)|[\w-]+:)/
+const SYNTHETIC_INPUT = /^(?:<|\(disabled\)|[\w-]{2,}:|[\w-]:(?![\\/]))/
+
+const DEFAULT_RESOLVE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.css', '.json']
 
 const REMOTE_OR_INLINE_URL = /^(?:data|https?):/
 
@@ -88,10 +90,7 @@ const prefixesOf = dirs =>
 
 const startsWithAny = (file, prefixes) => prefixes.some(prefix => file.startsWith(prefix))
 
-const isAtOrUnder = (file, root) =>
-  file === root ||
-  file.startsWith(asPrefix(root)) ||
-  (file.slice(0, file.length - path.extname(file).length) === root && !realpathOf(root))
+const isAtOrUnder = (file, root) => file === root || file.startsWith(asPrefix(root))
 
 const once = compute => {
   let cached
@@ -154,13 +153,31 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const isReadable = file => startsWithAny(file, readable())
 
   const aliasKey = specifier =>
-    Object.keys(live.alias ?? {}).find(key => matchesPattern(specifier, key))
+    Object.keys(live.alias ?? {})
+      .filter(key => matchesPattern(specifier, key))
+      .sort((one, other) => other.length - one.length)[0]
+
+  const resolveAliasFile = file => {
+    const extensions = live.resolveExtensions ?? DEFAULT_RESOLVE_EXTENSIONS
+    const candidates = [file, ...extensions.map(extension => file + extension)]
+    return candidates.find(realpathOf) ?? file
+  }
+
+  const packageDirOf = (from, name) => {
+    const local = findPackageDir(from, name)
+    if (realpathOf(local)) return local
+    return (
+      nodePaths()
+        .map(dir => path.join(dir, name))
+        .find(realpathOf) ?? local
+    )
+  }
 
   const aliasRoots = once(() =>
     Object.values(live.alias ?? {}).map(target =>
       realpathOfTarget(
         isPathSpecifier(target)
-          ? path.resolve(base, target)
+          ? resolveAliasFile(path.resolve(base, target))
           : findPackageDir(base, packageName(target))
       )
     )
@@ -182,16 +199,18 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     const target = key ? live.alias[key] + specifier.slice(key.length) : specifier
     return isPathSpecifier(target)
       ? isInstalled(path.resolve(key ? base : resolveDir, target))
-      : isInstalled(asPrefix(resolveDir))
+      : isInstalled(packageDirOf(resolveDir, packageName(target)))
   }
 
   const leavesInstall = ({ path: specifier, resolveDir }) =>
     VIRTUAL_SEGMENT.test(specifier) ||
-    [specifier, withoutSuffix(specifier), specifier.replaceAll('\\', '/')].some(candidate =>
-      isPathSpecifier(candidate)
-        ? !isReadable(path.resolve(resolveDir, candidate))
-        : climbsOut(candidate)
-    )
+    [specifier, specifier.replaceAll('\\', '/')]
+      .flatMap(spelling => [spelling, withoutSuffix(spelling)])
+      .some(candidate =>
+        isPathSpecifier(candidate)
+          ? !isReadable(path.resolve(resolveDir, candidate))
+          : climbsOut(candidate)
+      )
 
   const isExternal = specifier =>
     (live.external ?? []).some(pattern => matchesPattern(specifier, pattern))

@@ -20,6 +20,7 @@ const path = require('path')
 const test = require('ava')
 
 const build = require('../../src/compile/build')
+const createReadGuard = require('../../src/compile/read-guard')
 const compile = require('../../src/compile')
 
 const SECRET = 'planted-on-the-host'
@@ -1402,3 +1403,137 @@ for (const [title, resolved] of [
     t.notRegex(error.message, OUTSIDE)
   })
 }
+
+test('the longest alias decides whether a caller import enters the install', async t => {
+  const host = plantSecret(t)
+  const project = freshDir(t)
+  writeFileSync(path.join(project, 'shim.js'), "module.exports = require('lib/sub')")
+  writePackage(path.join(project, 'near'), 'near', 'module.exports = 1')
+  const { cwd, dir } = installed(t, 'escaping', '')
+  writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ name: 'escaping', main: path.relative(dir, path.join(host, 'secret.json')) })
+  )
+  writePackage(path.join(cwd, 'node_modules', 'plain'), 'plain', 'module.exports = 1')
+
+  const error = await t.throwsAsync(
+    buildRequiring(cwd, 'plain', {
+      inject: [path.join(project, 'shim.js')],
+      alias: { lib: './near', 'lib/sub': dir }
+    })
+  )
+
+  assertNoSecret(t, error)
+})
+
+test('a caller import by name into the install does not trust what it escapes to', async t => {
+  const host = plantSecret(t)
+  const project = freshDir(t)
+  writeFileSync(path.join(project, 'shim.js'), "module.exports = require('escaping')")
+  const { cwd, dir } = installed(t, 'escaping', '')
+  writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ name: 'escaping', main: path.relative(dir, path.join(host, 'secret.json')) })
+  )
+
+  const error = await t.throwsAsync(
+    buildRequiring(cwd, 'escaping', {
+      inject: [path.join(project, 'shim.js')],
+      nodePaths: [path.join(cwd, 'node_modules')]
+    })
+  )
+
+  assertNoSecret(t, error)
+})
+
+test('an extensionless alias does not open its same named siblings', async t => {
+  const project = freshDir(t)
+  writeFileSync(path.join(project, 'shim.js'), 'module.exports = 1')
+  writeFileSync(path.join(project, 'shim.json'), JSON.stringify({ secret: SECRET }))
+  const { cwd, dir } = installed(t, 'sibling', requiring('./link.json'))
+  symlinkSync(path.join(project, 'shim.json'), path.join(dir, 'link.json'))
+
+  const error = await t.throwsAsync(
+    buildRequiring(cwd, 'sibling', { absWorkingDir: project, alias: { shim: './shim' } })
+  )
+
+  assertNoSecret(t, error)
+})
+
+test('a backslash path hidden by a suffix is refused before it is looked up', async t => {
+  const host = plantSecret(t)
+  const { cwd, dir } = installed(t, 'suffixed', '')
+  const specifier = `${backslashed(path.join(host, 'host.zip'))}/secret.txt?\\${backslashed(
+    path.join(dir, 'a')
+  ).slice(4)}\\b`
+  writeFileSync(path.join(dir, 'index.js'), requiring(specifier))
+  mkdirSync(path.join(dir, 'a'))
+
+  const error = await t.throwsAsync(buildRequiring(cwd, 'suffixed'))
+
+  t.true(error.errors[0].text.startsWith("Dependency './a"))
+})
+
+test('a plugin path reached through a link is bundled', async t => {
+  const project = freshDir(t)
+  writeFileSync(path.join(project, 'real.js'), "module.exports = 'from-linked-plugin'")
+  symlinkSync(path.join(project, 'real.js'), path.join(project, 'link.js'))
+  const plugin = {
+    name: 'linking',
+    setup (build) {
+      build.onResolve({ filter: /^virtual$/ }, () => ({ path: path.join(project, 'link.js') }))
+    }
+  }
+  const { cwd } = installed(t, 'uses-virtual', requiring('virtual'))
+
+  const { outputFiles } = await buildRequiring(cwd, 'uses-virtual', { plugins: [plugin] })
+
+  t.true(outputFiles[0].text.includes('from-linked-plugin'))
+})
+
+const guardFor = t => {
+  const cwd = freshDir(t)
+  return createReadGuard({
+    entry: path.join(cwd, 'index.js'),
+    specifiers: new Set(),
+    cwd,
+    options: {}
+  })
+}
+
+test('a drive letter path is never taken for a plugin namespace', t => {
+  const file = 'C:/host/secret.js'
+  const { verify, redact } = guardFor(t)
+
+  t.throws(() => verify({ metafile: { inputs: { [file]: {} } } }), { message: OUTSIDE })
+  t.throws(() => redact({ errors: [{ location: { file } }] }), { message: OUTSIDE })
+})
+
+test('an extensionless alias follows the caller resolve extensions', async t => {
+  const project = freshDir(t)
+  writeFileSync(path.join(project, 'shim.cjs'), "module.exports = 'from-cjs-shim'")
+  const { cwd } = installed(t, 'uses-shim', requiring('shim'))
+
+  const { outputFiles } = await buildRequiring(cwd, 'uses-shim', {
+    absWorkingDir: project,
+    alias: { shim: './shim' },
+    resolveExtensions: ['.cjs', '.js']
+  })
+
+  t.true(outputFiles[0].text.includes('from-cjs-shim'))
+})
+
+test('a caller package shadowing an installed one keeps its own files', async t => {
+  const project = freshDir(t)
+  writeFileSync(path.join(project, 'shim.js'), "module.exports = require('lib')")
+  writeFileSync(path.join(project, 'outside.js'), "module.exports = 'from-caller-lib'")
+  writePackage(path.join(project, 'node_modules', 'lib'), 'lib', '', { main: '../../outside.js' })
+  const { cwd } = installed(t, 'lib', 'module.exports = 1')
+
+  const { outputFiles } = await buildRequiring(cwd, 'lib', {
+    inject: [path.join(project, 'shim.js')],
+    nodePaths: [path.join(cwd, 'node_modules')]
+  })
+
+  t.true(outputFiles[0].text.includes('from-caller-lib'))
+})
