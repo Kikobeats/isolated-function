@@ -256,6 +256,11 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     if (!external && (namespace || 'file') === 'file') callerFiles.add(file)
   }
 
+  const entryPointSpecifier = specifier =>
+    !isPathSpecifier(specifier) && isFile(path.resolve(base, specifier))
+      ? `./${specifier}`
+      : specifier
+
   const trustCallerPlugin = plugin => ({
     name: plugin.name,
     setup: build =>
@@ -308,7 +313,11 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
       build.onStart(async () => {
         for (const specifier of live.inject ?? []) {
-          trust(await build.resolve(specifier, { kind: 'entry-point', resolveDir: base }))
+          const resolved = await build.resolve(entryPointSpecifier(specifier), {
+            kind: 'entry-point',
+            resolveDir: base
+          })
+          trust(resolved)
         }
       })
 

@@ -2103,15 +2103,17 @@ const linkedCallerDir = t => {
 for (const [title, injectOf] of [
   ['through a linked directory', ({ link }) => path.join(link, 'shim.js')],
   ['without an extension', ({ real }) => path.join(real, 'shim')],
-  ['as a directory', ({ real }) => path.join(real, 'folder')]
+  ['as a directory', ({ real }) => path.join(real, 'folder')],
+  ['by bare file name', () => 'shim.js']
 ]) {
   test(`a file injected ${title} is the caller's`, async t => {
-    const inject = [injectOf(linkedCallerDir(t))]
+    const caller = linkedCallerDir(t)
+    const inject = [injectOf(caller)]
 
     const { outputFiles } = await build({
       content: 'module.exports = injected',
       cwd: freshDir(t),
-      esbuild: { inject }
+      esbuild: { inject, absWorkingDir: caller.real }
     })
 
     t.true(outputFiles[0].text.includes('injected-dep'))
