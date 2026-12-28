@@ -2083,3 +2083,48 @@ test('a plugin module that is not on disk imports from the directory it names', 
 
   t.true(outputFiles[0].text.includes('named-dir-helper'))
 })
+
+const linkedCallerDir = t => {
+  const real = freshDir(t)
+  writeFileSync(path.join(real, 'shim.js'), "export const injected = require('./dep.js')")
+  writeFileSync(path.join(real, 'dep.js'), "module.exports = 'injected-dep'")
+  mkdirSync(path.join(real, 'folder'))
+  writeFileSync(path.join(real, 'folder', 'index.js'), "export const injected = 'injected-dep'")
+  const link = path.join(freshDir(t), 'link')
+  symlinkSync(real, link, 'dir')
+  return { real, link }
+}
+
+for (const [title, injectOf] of [
+  ['through a linked directory', ({ link }) => path.join(link, 'shim.js')],
+  ['without an extension', ({ real }) => path.join(real, 'shim')],
+  ['as a directory', ({ real }) => path.join(real, 'folder')]
+]) {
+  test(`a file injected ${title} is the caller's`, async t => {
+    const inject = [injectOf(linkedCallerDir(t))]
+
+    const { outputFiles } = await build({
+      content: 'module.exports = injected',
+      cwd: freshDir(t),
+      esbuild: { inject }
+    })
+
+    t.true(outputFiles[0].text.includes('injected-dep'))
+  })
+}
+
+test('an error in a tsconfig reached through a link is reported as is', async t => {
+  const { real, link } = linkedCallerDir(t)
+  writeFileSync(path.join(real, 'tsconfig.json'), '{ "compilerOptions": {')
+
+  const error = await t.throwsAsync(
+    build({
+      content: 'module.exports = 1',
+      cwd: freshDir(t),
+      esbuild: { tsconfig: path.join(link, 'tsconfig.json') }
+    })
+  )
+
+  t.notRegex(error.message, OUTSIDE)
+  t.regex(error.errors[0].location.file, /tsconfig\.json$/)
+})

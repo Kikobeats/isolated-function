@@ -171,7 +171,6 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
   const authoredDirs = new Map()
   const outsideLoads = new Set()
   let live = options
-  for (const file of options.inject ?? []) callerFiles.add(path.resolve(base, file))
 
   const nodePaths = () => (live.nodePaths ?? []).map(dir => path.resolve(base, dir))
   const currentPrefixes = () => [...install, ...prefixesOf(nodePaths())]
@@ -290,6 +289,13 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     setup (build) {
       live = build.initialOptions
 
+      build.onStart(async () => {
+        for (const specifier of live.inject ?? []) {
+          const resolved = await build.resolve(specifier, { kind: 'entry-point', resolveDir: base })
+          callerFiles.add(resolved.path)
+        }
+      })
+
       build.onResolve({ filter: /.*/ }, args => {
         if (isRuntimeModule(args.path)) return
         const fromEntry = args.importer === entry
@@ -344,12 +350,15 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
     return !found
   }
 
+  const isTsconfig = file =>
+    options.tsconfig !== undefined &&
+    realpathOfTarget(path.resolve(base, file)) ===
+      realpathOfTarget(path.resolve(base, options.tsconfig))
+
   const quotesHostFile = ({ location, notes = [] }) =>
     [location, ...notes.map(note => note.location)].some(quoted => {
       if (!quoted || SYNTHETIC_INPUT.test(quoted.file)) return false
-      const isTsconfig =
-        options.tsconfig && path.resolve(base, quoted.file) === path.resolve(base, options.tsconfig)
-      return !isTsconfig && isOutsideFile(quoted.file, realpathOf)
+      return !isTsconfig(quoted.file) && isOutsideFile(quoted.file, realpathOf)
     })
 
   const failure = () => {
