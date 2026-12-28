@@ -500,6 +500,20 @@ const HOST_QUOTES = [
     }
   ],
   [
+    'a warning from a linked tsconfig',
+    ({ dir, host }) => {
+      const linked = path.join(host, 'typed')
+      writePackage(linked, 'quoter', '', { main: 'index.ts' })
+      writeFileSync(path.join(linked, 'index.ts'), 'export default 1')
+      writeFileSync(
+        path.join(linked, 'tsconfig.json'),
+        JSON.stringify({ compilerOptions: { target: SECRET } })
+      )
+      mkdirSync(path.dirname(dir), { recursive: true })
+      symlinkSync(linked, dir, 'dir')
+    }
+  ],
+  [
     'a source map',
     ({ dir, host }) =>
       writePackage(
