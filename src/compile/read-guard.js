@@ -361,7 +361,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
       const member = realpathOfMember(file)
       const real = member ?? realpathOfFile(file)
       if (!member && (!real || !isFile(real))) continue
-      if (!isAllowed(real) || (member && isInstalled(member))) return true
+      if (!isAllowed(real)) return true
       found = true
     }
     return !found

@@ -2175,6 +2175,13 @@ for (const [url, file] of [
   })
 }
 
+test('a package closing a block comment right after its source map name builds', async t => {
+  const { cwd, dir } = mapping(t, '/*# sourceMappingURL=index.js.map*/')
+  writeFileSync(path.join(dir, 'index.js.map'), HOST_MAP)
+
+  await t.notThrowsAsync(buildRequiring(cwd, 'mapping', { sourcemap: 'inline' }))
+})
+
 test('a source map comment inside a string does not fail the build', async t => {
   const { cwd } = mapping(t, "module.exports = url => '/*# sourceMappingURL=' + url + ' */'")
 
@@ -2188,9 +2195,11 @@ for (const [title, url] of [
   test(`a source map URL with ${title} is refused`, async t => {
     const { cwd } = mapping(t, `//# sourceMappingURL=${url}`)
 
-    await t.throwsAsync(buildRequiring(cwd, 'mapping', { sourcemap: 'inline' }), {
+    const error = await t.throwsAsync(buildRequiring(cwd, 'mapping', { sourcemap: 'inline' }), {
       message: OUTSIDE
     })
+
+    t.is(error.errors[0].pluginName, 'isolated-function:guard-reads')
   })
 }
 
@@ -2274,7 +2283,7 @@ test('a snippet cannot glob through an index.js linked out of its directory', as
   writeFileSync(path.join(cwd, 'own.json'), JSON.stringify(SECRET))
 
   const error = await t.throwsAsync(
-    build({ content: "module.exports = name => require('./' + name)", cwd })
+    build({ content: "module.exports = name => require('./' + name + '.json')", cwd })
   )
 
   t.regex(error.message, OUTSIDE)
@@ -2290,7 +2299,7 @@ test('a caller virtual module may follow a link inside the install', async t => 
     setup: build => {
       build.onResolve({ filter: /^virtual$/ }, () => ({ path: 'virtual', namespace: 'caller' }))
       build.onLoad({ filter: /.*/, namespace: 'caller' }, () => ({
-        contents: requiring('./node_modules/linked-file/link.json'),
+        contents: requiring(path.join(dir, 'link.json')),
         resolveDir: cwd
       }))
     }
@@ -2387,7 +2396,9 @@ const callerZip = t => {
   writePackage(path.join(dir, 'modules', 'zipped-pkg'), 'zipped-pkg', "module.exports = 'zipped'")
   execFileSync('zip', ['-qr', 'own.zip', 'modules'], { cwd: dir })
   rmSync(path.join(dir, 'modules'), { recursive: true })
-  return path.join(dir, 'own.zip', 'modules')
+  const link = path.join(freshDir(t), 'link')
+  symlinkSync(dir, link, 'dir')
+  return path.join(link, 'own.zip', 'modules')
 }
 
 for (const [title, optionsOf] of [
@@ -2478,4 +2489,21 @@ caseInsensitiveTest('an uppercase node_modules spelled with a long s is refused'
   writeFileSync(path.join(dir, 'own.js'), 'module.exports = 1')
 
   await t.throwsAsync(buildRequiring(cwd, 'longs'), { message: OUTSIDE })
+})
+
+test('an install directory holding a line separator keeps the guard', async t => {
+  const host = plantSecret(t)
+  const cwd = path.join(freshDir(t), 'a\u2028b')
+  const dir = path.join(cwd, 'node_modules', 'odd')
+  writePackage(dir, 'odd', "module.exports = require('./own')")
+  writeFileSync(path.join(dir, 'own.js'), "module.exports = 'own-file'")
+
+  const { outputFiles } = await buildRequiring(cwd, 'odd')
+  t.true(outputFiles[0].text.includes('own-file'))
+
+  symlinkSync(path.join(host, 'secret.json'), path.join(dir, 'link.json'))
+  writeFileSync(path.join(dir, 'index.js'), "module.exports = require('./link.json')")
+  const error = await t.throwsAsync(buildRequiring(cwd, 'odd'))
+  t.regex(error.message, OUTSIDE)
+  assertNoSecret(t, error)
 })
