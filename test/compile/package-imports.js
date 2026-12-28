@@ -1839,3 +1839,35 @@ test('a package directory named like a zip still builds', async t => {
 
   t.true(outputFiles[0].text.includes('zip-named-dir'))
 })
+
+for (const [title, imported] of [
+  ['the filesystem root', () => '/'],
+  ['a host file', host => path.join(host, 'secret.json')]
+]) {
+  test(`an import inside a data URL cannot make ${title} trusted`, async t => {
+    const host = plantSecret(t)
+    const specifier = imported(host)
+    const trusting = `data:text/javascript,try{require(${JSON.stringify(specifier)})}catch{}`
+    const { cwd, dir } = installed(
+      t,
+      'truster',
+      `import ${JSON.stringify(trusting)}; import x from './c0'; export default x`
+    )
+    const links = 40
+    for (let link = 0; link < links; link++) {
+      const next = link + 1 === links ? './inner' : `./c${link + 1}`
+      writeFileSync(path.join(dir, `c${link}.js`), `import x from '${next}'; export default x`)
+    }
+    mkdirSync(path.join(dir, 'inner'))
+    writeFileSync(
+      path.join(dir, 'inner', 'package.json'),
+      JSON.stringify({
+        main: path.relative(path.join(dir, 'inner'), path.join(host, 'secret.json'))
+      })
+    )
+
+    const error = await t.throwsAsync(buildRequiring(cwd, 'truster'))
+
+    assertNoSecret(t, error)
+  })
+}

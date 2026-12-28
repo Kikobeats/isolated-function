@@ -346,7 +346,7 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
       }
 
       const trustCallerImport = args => {
-        if (isAliased(args.path)) return
+        if (!args.resolveDir || isAliased(args.path)) return
         if (args.path.startsWith('#')) return trustSubpathImport(args)
         if (isPathSpecifier(args.path)) {
           return trustPath(path.resolve(args.resolveDir, withoutSuffix(args.path)))
