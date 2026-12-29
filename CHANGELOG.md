@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### 0.3.8 (2026-12-29)
+
+
+### Bug Fixes
+
+* **compile:** keep build reads inside the install directory ([#116](https://github.com/Kikobeats/isolated-function/issues/116)) ([e8cf89c](https://github.com/Kikobeats/isolated-function/commit/e8cf89c2ba169e2b8a94564a7a9c98a2d277461f))
+
 ### 0.3.7 (2026-12-28)
 
 
