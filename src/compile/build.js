@@ -3,7 +3,7 @@
 const esbuild = require('esbuild')
 const path = require('path')
 
-const { isBuiltinModule } = require('./detect-dependencies')
+const createReadGuard = require('./read-guard')
 const walkSpecifiers = require('./walk-specifiers')
 
 const ENTRY = 'index.js'
@@ -24,41 +24,38 @@ const literalSpecifiers = content => {
   return specifiers
 }
 
-const isRuntimeModule = specifier => specifier.startsWith('node:') || isBuiltinModule(specifier)
-
-const onlyLiteralSpecifiers = (entry, specifiers) => ({
-  name: 'isolated-function:literal-specifiers',
-  setup (build) {
-    build.onResolve({ filter: /.*/ }, args => {
-      if (args.importer !== entry || specifiers.has(args.path) || isRuntimeModule(args.path)) {
-        return
-      }
-      return {
-        errors: [{ text: `Dependency '${args.path}' must be required with a string literal` }]
-      }
-    })
-  }
-})
-
 module.exports = ({ content, cwd, nodePaths = [], esbuild: esbuildOpts = {} } = {}) => {
   const entry = path.resolve(cwd, ENTRY)
-  return esbuild.build({
+  const options = {
     bundle: true,
     write: false,
     platform: 'node',
     legalComments: 'eof',
     target: 'node24',
+    logLevel: 'silent',
+    absWorkingDir: process.cwd(),
     nodePaths,
     ...MINIFY,
     ...esbuildOpts,
+    preserveSymlinks: false,
+    sourcesContent: false,
+    metafile: true,
     stdin: {
       contents: content,
       resolveDir: path.dirname(entry),
       sourcefile: ENTRY
-    },
-    plugins: [
-      onlyLiteralSpecifiers(entry, literalSpecifiers(content)),
-      ...(esbuildOpts.plugins ?? [])
-    ]
+    }
+  }
+  const guard = createReadGuard({
+    entry,
+    specifiers: literalSpecifiers(content),
+    cwd,
+    options
   })
+  return esbuild
+    .build({
+      ...options,
+      plugins: [guard.plugin, ...(esbuildOpts.plugins ?? []).map(guard.trustCallerPlugin)]
+    })
+    .then(guard.verify, guard.redact)
 }

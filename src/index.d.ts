@@ -145,8 +145,7 @@ export interface IsolatedFunctionOptions {
    * Directory this call installs its dependencies into, in place of the
    * instance's `tmpdir`. Installs into one directory run one at a time, and
    * installs into different directories run at the same time. Keep it
-   * outside the instance's `tmpdir`: `teardown()` removes everything in there,
-   * and a directory inside it also finds the packages installed there.
+   * outside the instance's `tmpdir`: `teardown()` removes everything in there.
    */
   tmpdir?: string
   /** Configuration for allowed permissions and dependencies */
