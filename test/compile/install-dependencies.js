@@ -5,6 +5,7 @@ const {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -21,7 +22,6 @@ const {
   DependencyUnallowedError
 } = require('../../src/errors')
 const installDependencies = require('../../src/compile/install-dependencies')
-const { DEFAULT_TMPDIR } = require('../../src/compile')
 const compile = require('../../src/compile')
 const isolatedFunction = require('../..')()
 
@@ -474,17 +474,84 @@ test('bundleAliases skips a dependency that is missing or has a broken manifest'
   t.deepEqual(aliasesFor(cwd, ['debug@4.3.4', 'ms@2.1.2', 'ms@2.0.0']), { '2-ms-2.1.2': debugMs })
 })
 
+const onlyInstallDir = (t, dir) => {
+  const entries = readdirSync(dir)
+  t.is(entries.length, 1)
+  return join(dir, entries[0])
+}
+
 test('runs code requiring two versions of one package', async t => {
   t.timeout(30_000)
-  const fn = isolatedFunction(() => {
-    const five = require('is-number@5.0.0')
-    const six = require('is-number@6.0.0')
-    return five(1) && six(2)
-  })
+  const shared = freshDir(t)
+  const fn = isolatedFunction(
+    () => {
+      const five = require('is-number@5.0.0')
+      const six = require('is-number@6.0.0')
+      return five(1) && six(2)
+    },
+    { tmpdir: shared }
+  )
 
   t.is(await run(fn()), true)
-  t.is(readVersion(DEFAULT_TMPDIR, '9-is-number-5.0.0'), '5.0.0')
-  t.is(readVersion(DEFAULT_TMPDIR, '9-is-number-6.0.0'), '6.0.0')
+  const cwd = onlyInstallDir(t, shared)
+  t.is(readVersion(cwd, '9-is-number-5.0.0'), '5.0.0')
+  t.is(readVersion(cwd, '9-is-number-6.0.0'), '6.0.0')
+})
+
+const versionOf = (shared, specifier, options) =>
+  run(
+    isolatedFunction(`() => require('${specifier}/package.json').version`, {
+      tmpdir: shared,
+      ...options
+    })()
+  )
+
+const nodePathsWith = (t, version) => {
+  const dir = freshDir(t)
+  mkdirSync(join(dir, 'is-number'))
+  writeFileSync(
+    join(dir, 'is-number', 'package.json'),
+    JSON.stringify({ name: 'is-number', version, main: 'index.js' })
+  )
+  writeFileSync(join(dir, 'is-number', 'index.js'), "module.exports = () => 'nodePaths copy'")
+  return dir
+}
+
+test('calls that install different versions at the same time each load their own', async t => {
+  t.timeout(60_000)
+  const shared = freshDir(t)
+
+  const versions = await Promise.all([
+    versionOf(shared, 'is-number@6.0.0'),
+    versionOf(shared, 'is-number@7.0.0')
+  ])
+
+  t.deepEqual(versions, ['6.0.0', '7.0.0'])
+})
+
+for (const specifier of ['is-number', 'is-number@7.0.0']) {
+  test(`\`${specifier}\` loads the nodePaths copy after another call installed is-number@6.0.0`, async t => {
+    t.timeout(60_000)
+    const shared = freshDir(t)
+    const nodePaths = nodePathsWith(t, '7.0.0')
+    t.is(await versionOf(shared, 'is-number@6.0.0'), '6.0.0')
+
+    const fn = require('../..')({ tmpdir: shared, nodePaths: [nodePaths] })(
+      `() => require('${specifier}')()`
+    )
+
+    t.is(await run(fn()), 'nodePaths copy')
+  })
+}
+
+test('calls that require the same packages share one install', async t => {
+  t.timeout(60_000)
+  const shared = freshDir(t)
+
+  await compile("() => [require('is-number@7.0.0'), require('ms@2.1.3')]", { tmpdir: shared })
+  await compile("() => [require('ms@2.1.3'), require('is-number@7.0.0')]", { tmpdir: shared })
+
+  onlyInstallDir(t, shared)
 })
 
 test('runs code requiring a package with and without a version', async t => {

@@ -176,7 +176,7 @@ The hosted code and its dependencies are bundled into a single file with [esbuil
 
 esbuild runs on the host, before the code is isolated, so the bundle reads only the directory the dependencies are installed into and the `nodePaths` directories. An import inside an installed package that resolves anywhere else, through an absolute path, a `..` that leaves the directory, a symlink or a package installed in an outer directory, fails the build without bundling the file, optional requires included, and the error never quotes it. A computed `require` written in the snippet itself always fails the same way. A `nodePaths` package is read where its files are: an entry point that resolves outside its own directory, through a symlinked file or subdirectory or a `main` that leaves it, fails unless the whole package is the link. So does a `sourceMappingURL` that leaves those directories when `sourcemap` is on, whether an installed package, a `data:` module or the snippet writes it. Files you add through the `esbuild` option, with `inject`, `alias`, `nodePaths`, a plugin's `onResolve` or a plugin's `onLoad` that sets its own `resolveDir`, and what they import are yours and are not checked, `external` specifiers are left to the runtime, so a plugin is trusted with every path it returns, and packages can import anything under an `alias` directory or a `nodePaths` entry. `preserveSymlinks` and `sourcesContent` are always off, so loaded paths are real paths and source maps carry no file contents, and esbuild prints nothing unless you set `logLevel`.
 
-Dependencies are installed into a shared persistent directory and reused across invocations, so only the first call that requires a given package pays the install cost.
+Dependencies are installed into a shared persistent directory and reused across invocations. Each set of packages a call installs gets its own subdirectory, so only the first call that requires a given set pays the install cost, and a call loads only the versions it asked for and the `nodePaths` copies, never a package another call installed.
 
 Installation runs in-process through [upm](https://github.com/unjs/upm), so no package manager needs to be on the `PATH`. Package lifecycle scripts never run, a required package without a version resolves to its latest release with no minimum release age, and downloaded packages are cached in upm's shared store (`~/.upm/store`, or `UPM_STORE`).
 
@@ -389,7 +389,7 @@ Creates an isolated-function instance. Functions created from the same instance 
 Type: `string`<br>
 Default: `path.join(os.tmpdir(), 'isolated-fn-deps')`
 
-The directory used for installing code dependencies. Dependencies are installed once and reused across invocations, so only the first call that requires a given package pays the install cost.
+The directory used for installing code dependencies. Each set of packages a call installs goes in its own subdirectory, named after the set, and calls that require the same set reuse it, so only the first one pays the install cost.
 
 ```js
 const isolatedFunction = require('isolated-function')({
@@ -403,7 +403,7 @@ Also accepted per call, in place of the instance's directory:
 const fn = isolatedFunction(code, { tmpdir: '/tmp/my-isolated-deps-tenant-a' })
 ```
 
-Installs into one directory run one at a time, and installs into different directories run at the same time. An install that never finishes, such as a tarball URL whose server never answers, holds up only the calls that install into its directory.
+Installs of one set of packages into one directory run one at a time, and any other installs run at the same time. An install that never finishes, such as a tarball URL whose server never answers, holds up only the calls that install the same set into the same directory.
 
 Keep a call's directory outside the instance's, and remove it yourself. `teardown()` removes the instance's directory and everything in it. A call never bundles a package installed in an outer directory: it installs its own.
 

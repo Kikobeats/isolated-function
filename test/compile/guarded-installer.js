@@ -5,6 +5,7 @@ const {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync
@@ -97,6 +98,9 @@ const instance = (t, options) => {
 
 const requireOf = specifier => `() => require('${specifier}')`
 
+const installedIn = (dir, name) =>
+  readdirSync(dir).some(entry => existsSync(join(dir, entry, 'node_modules', name)))
+
 const run = async (isolatedFunction, specifier) =>
   (await isolatedFunction(requireOf(specifier))()).value
 
@@ -139,7 +143,7 @@ for (const [mode, options] of MODES) {
     const { value } = await runIn(tmpdir, `local-pkg@${server.url}/pkg.tgz`)
     t.is(value, 'local-pkg')
     t.false(hungSettled)
-    t.true(existsSync(join(tmpdir, 'node_modules', 'local-pkg')))
+    t.true(installedIn(tmpdir, 'local-pkg'))
   })
 }
 
@@ -149,7 +153,7 @@ test('a call that names no tmpdir installs into the one of its instance', async 
   const code = requireOf(`local-pkg@${server.url}/pkg.tgz`)
   const { value } = await instance(t, { tmpdir })(code, { tmpdir: undefined })()
   t.is(value, 'local-pkg')
-  t.true(existsSync(join(tmpdir, 'node_modules', 'local-pkg')))
+  t.true(installedIn(tmpdir, 'local-pkg'))
 })
 
 test('the tmpdir of a call is a non-empty string', t => {

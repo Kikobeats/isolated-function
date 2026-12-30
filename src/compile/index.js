@@ -1,6 +1,7 @@
 'use strict'
 
 const { mkdirSync, readFileSync, realpathSync } = require('fs')
+const { createHash } = require('crypto')
 const path = require('path')
 
 const transformDependencies = require('./transform-dependencies')
@@ -13,11 +14,21 @@ const build = require('./build')
 
 const DEFAULT_TMPDIR = path.join(require('os').tmpdir(), 'isolated-fn-deps')
 
+const INSTALL_DIR_KEY_LENGTH = 16
+
 const installs = createKeyedQueue()
 
-const enqueueInstall = (tmpdir, options) => {
-  const install = installs.run(realpathSync.native(tmpdir), () =>
-    installDependencies({ ...options, cwd: tmpdir })
+const installDirOf = (tmpdir, dependencies) => {
+  const key = createHash('sha256')
+    .update([...new Set(dependencies)].sort().join('\n'))
+    .digest('hex')
+    .slice(0, INSTALL_DIR_KEY_LENGTH)
+  return path.join(tmpdir, key)
+}
+
+const enqueueInstall = (cwd, options) => {
+  const install = installs.run(realpathSync.native(cwd), () =>
+    installDependencies({ ...options, cwd })
   )
   return options.installer ? options.installer.whileOpen(install) : install
 }
@@ -48,18 +59,19 @@ module.exports = async (
     })
     : allDependencies
 
+  const cwd = allDependencies.length ? installDirOf(tmpdir, dependencies) : process.cwd()
+
   if (allDependencies.length) {
     content = transformDependencies(content, plan.requireAs)
-    mkdirSync(tmpdir, { recursive: true })
+    mkdirSync(cwd, { recursive: true })
   }
 
   if (dependencies.length) {
     const elapsed = timeSpan()
-    await enqueueInstall(tmpdir, { dependencies, allow, installer })
+    await enqueueInstall(cwd, { dependencies, allow, installer })
     phases.install = elapsed()
   }
 
-  const cwd = allDependencies.length ? tmpdir : process.cwd()
   const alias = { ...installDependencies.bundleAliases(cwd, plan.requireAs), ...esbuild?.alias }
   const elapsed = timeSpan()
   const result = await build({
