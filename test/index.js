@@ -81,6 +81,16 @@ test('resolve require dependencies', async t => {
   t.is(await run(fn('foo')), false)
 })
 
+test('a versioned builtin name runs the installed package', async t => {
+  const fn = isolatedFunction(() => {
+    const installed = require('buffer@6.0.3').Buffer
+    const builtin = require('buffer').Buffer
+    return [installed.TYPED_ARRAY_SUPPORT, 'TYPED_ARRAY_SUPPORT' in builtin, installed === builtin]
+  })
+
+  t.deepEqual(await run(fn()), [true, false, false])
+})
+
 test('install dependencies not directly in nodePaths', async t => {
   const path = require('path')
   const { mkdirSync, writeFileSync, rmSync } = require('fs')

@@ -55,6 +55,23 @@ test('detect imports', t => {
   )
 })
 
+test('rewrites a versioned builtin name to the package folder', t => {
+  const code = `
+    const { Buffer } = require('buffer@6.0.3');
+    import EventEmitter from 'events@3.3.0';
+    const lib = require('buffer@6.0.3/index.js');
+    const builtin = require('buffer');`
+
+  t.is(
+    transformDependencies(code),
+    `
+    const { Buffer } = require('buffer/');
+    import EventEmitter from 'events/';
+    const lib = require('buffer/index.js');
+    const builtin = require('buffer');`
+  )
+})
+
 test('keeps the subpath after removing the version', t => {
   const code = `
     const fp = require('lodash@4.17.21/fp');
