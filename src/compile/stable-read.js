@@ -15,7 +15,7 @@ const RETRY_DELAY_MS = 25
 
 const treeState = dir => {
   const stats = statSync(path.join(dir, STATE_REMOVED_WHILE_LINKING), { throwIfNoEntry: false })
-  if (stats) return `${stats.ino}:${stats.mtimeMs}`
+  if (stats) return `${stats.ino}:${stats.mtimeMs}:${stats.ctimeMs}`
   return existsSync(path.join(dir, LINKING_LOCK)) ? LINKING : UNLINKED
 }
 

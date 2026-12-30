@@ -5,7 +5,6 @@ const { createServer } = require('http')
 const { execFileSync } = require('child_process')
 const {
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -159,11 +158,12 @@ test('a build waits for an install that is relinking its packages', async t => {
   let relinked
   const { esbuild } = duringFirstBuild(async () => {
     writeFileSync(path.join(modules, '.upm.linking'), `${process.pid}\n`)
-    move('.upm.json', '.upm.json.old')
+    const linked = readFileSync(path.join(modules, '.upm.json'))
+    rmSync(path.join(modules, '.upm.json'))
     move('relinked', 'relinked.old')
     relinked = setTimeout(100).then(() => {
       move('relinked.old', 'relinked')
-      move('.upm.json.old', '.upm.json')
+      writeFileSync(path.join(modules, '.upm.json'), linked)
       rmSync(path.join(modules, '.upm.linking'))
     })
   })
@@ -194,23 +194,6 @@ test('the default directory skips the flat node_modules an older version left', 
   const content = inChildProcess(script, { TMPDIR: home })
 
   t.regex(content, /nodePaths copy/)
-})
-
-test('copies the `.npmrc` where a symlink is not permitted', async t => {
-  const { dir } = await registry(t, 'copied-npmrc')
-  const script = `require('fs').symlinkSync = () => {
-    throw Object.assign(new Error('not permitted'), { code: 'EPERM' })
-  }
-  compile()("() => 1 || require('copied-npmrc')", {
-    tmpdir: ${JSON.stringify(dir)},
-    installer: { add: async () => {}, whileOpen: install => install }
-  }).catch(() => {})`
-
-  inChildProcess(script)
-
-  const copy = path.join(onlyInstallDir(dir), '.npmrc')
-  t.false(lstatSync(copy).isSymbolicLink())
-  t.is(readFileSync(copy, 'utf8'), readFileSync(path.join(dir, '.npmrc'), 'utf8'))
 })
 
 test('a directory without a `.npmrc` gets none in its install directories', async t => {

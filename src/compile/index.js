@@ -1,13 +1,6 @@
 'use strict'
 
-const {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  symlinkSync
-} = require('fs')
+const { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } = require('fs')
 const { createHash } = require('crypto')
 const path = require('path')
 
@@ -36,12 +29,10 @@ const installDirOf = (tmpdir, dependencies) => {
 
 const createInstallDir = (tmpdir, cwd) => {
   mkdirSync(cwd, { recursive: true })
-  const npmrc = path.join(tmpdir, '.npmrc')
-  if (!existsSync(npmrc)) return
+  if (!existsSync(path.join(tmpdir, '.npmrc'))) return
   try {
     symlinkSync(path.join('..', '.npmrc'), path.join(cwd, '.npmrc'))
   } catch (error) {
-    if (error.code === 'EPERM') return copyFileSync(npmrc, path.join(cwd, '.npmrc'))
     if (error.code !== 'EEXIST') throw error
   }
 }

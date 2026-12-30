@@ -105,3 +105,17 @@ test('gives up on a directory that never stops changing', async t => {
     { message: /kept changing/ }
   )
 })
+
+test('reads again when the same state file was moved away and back', async t => {
+  const dir = installDir(t)
+  relink(dir)
+  await setTimeout(20)
+  const read = counted(count => {
+    if (count > 1) return 'second'
+    renameSync(state(dir), `${state(dir)}.aside`)
+    renameSync(`${state(dir)}.aside`, state(dir))
+    return 'first'
+  })
+
+  t.is(await stableRead(dir, read), 'second')
+})
