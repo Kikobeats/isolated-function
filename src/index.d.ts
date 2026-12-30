@@ -26,19 +26,20 @@ export interface Phases {
   [name: string]: number
 }
 
+/** A field is absent when the process could not read it */
 export interface Memory {
   /** Resident set size of the whole isolate process, in bytes */
-  total: number
+  total?: number
   /** Resident memory attributable to the function (total minus the pre-execution baseline), in bytes */
-  used: number
+  used?: number
   /** V8 heap in use, in bytes. This is the only figure bounded by the `memory` limit */
-  heap: number
+  heap?: number
   /** Off-heap memory (Buffer, ArrayBuffer, TypedArray), in bytes. Not bounded by the `memory` limit */
-  external: number
+  external?: number
 }
 
 export interface Profiling {
-  /** CPU time (user + system) in milliseconds */
+  /** CPU time (user + system) in milliseconds, or 0 when the process could not read it */
   cpu: number
   /** Memory usage breakdown, in bytes */
   memory: Memory
