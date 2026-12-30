@@ -1,6 +1,14 @@
 'use strict'
 
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('fs')
+const {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync
+} = require('fs')
 const { execFileSync } = require('child_process')
 const { createServer } = require('http')
 const { once } = require('events')
@@ -13,6 +21,9 @@ const compile = require('../../src/compile')
 const { validateDependencies } = require('../../src/compile/install-dependencies')
 
 const SECRET = 'planted-on-the-host'
+
+const installedIn = (dir, name) =>
+  readdirSync(dir).some(entry => existsSync(path.join(dir, entry, 'node_modules', name)))
 
 const freshDir = t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'isolated-fn-host-'))
@@ -49,8 +60,7 @@ const refusesWithoutReading = async (t, specifier) => {
   const buildDir = freshDir(t)
   const error = await t.throwsAsync(compile(`() => require('${specifier}')`, { tmpdir: buildDir }))
   t.true(error instanceof DependencyNameError, error.message)
-  t.false(existsSync(path.join(buildDir, 'node_modules')))
-  t.false(existsSync(path.join(buildDir, 'package.json')))
+  t.deepEqual(readdirSync(buildDir), [])
 }
 
 const HOST_SPECS = [
@@ -157,6 +167,6 @@ for (const [title, dependencyOf] of [
 
     t.is(error.code, 'EINVALIDSPEC')
     t.regex(error.message, /can be a dependency of the root or a workspace only/)
-    t.false(existsSync(path.join(buildDir, 'node_modules', 'x')))
+    t.false(installedIn(buildDir, 'x'))
   })
 }

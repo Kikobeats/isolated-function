@@ -5,6 +5,7 @@ const {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync
@@ -97,6 +98,9 @@ const instance = (t, options) => {
 
 const requireOf = specifier => `() => require('${specifier}')`
 
+const installedIn = (dir, name) =>
+  readdirSync(dir).some(entry => existsSync(join(dir, entry, 'node_modules', name)))
+
 const run = async (isolatedFunction, specifier) =>
   (await isolatedFunction(requireOf(specifier))()).value
 
@@ -121,25 +125,25 @@ const MODES = [
 ]
 
 for (const [mode, options] of MODES) {
-  test(`${mode} › a hung install delays only the calls that share its tmpdir`, async t => {
+  test(`${mode} › a hung install delays only the calls that install the same set`, async t => {
     const silent = await serve(t, () => {})
     const server = await serve(t, send(tarball(t, { name: 'local-pkg' })))
     const isolatedFunction = instance(t, options)
     const runIn = (tmpdir, specifier) => isolatedFunction(requireOf(specifier), { tmpdir })()
 
+    const tmpdir = temporaryDir(t)
     let hungSettled = false
-    runIn(temporaryDir(t), `hung-pkg@${silent.url}/pkg.tgz`)
+    runIn(tmpdir, `hung-pkg@${silent.url}/pkg.tgz`)
       .catch(() => {})
       .finally(() => {
         hungSettled = true
       })
     await firstRequest(silent)
 
-    const tmpdir = temporaryDir(t)
     const { value } = await runIn(tmpdir, `local-pkg@${server.url}/pkg.tgz`)
     t.is(value, 'local-pkg')
     t.false(hungSettled)
-    t.true(existsSync(join(tmpdir, 'node_modules', 'local-pkg')))
+    t.true(installedIn(tmpdir, 'local-pkg'))
   })
 }
 
@@ -149,7 +153,7 @@ test('a call that names no tmpdir installs into the one of its instance', async 
   const code = requireOf(`local-pkg@${server.url}/pkg.tgz`)
   const { value } = await instance(t, { tmpdir })(code, { tmpdir: undefined })()
   t.is(value, 'local-pkg')
-  t.true(existsSync(join(tmpdir, 'node_modules', 'local-pkg')))
+  t.true(installedIn(tmpdir, 'local-pkg'))
 })
 
 test('the tmpdir of a call is a non-empty string', t => {
