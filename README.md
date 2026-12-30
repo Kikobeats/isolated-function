@@ -387,9 +387,11 @@ Creates an isolated-function instance. Functions created from the same instance 
 #### tmpdir
 
 Type: `string`<br>
-Default: `path.join(os.tmpdir(), 'isolated-fn-deps')`
+Default: `path.join(os.tmpdir(), 'isolated-fn-installs')`
 
-The directory used for installing code dependencies. Each set of packages a call installs goes in its own subdirectory, named after the set, and calls that require the same set reuse it, so only the first one pays the install cost.
+The directory used for installing code dependencies. Each set of packages a call installs goes in its own subdirectory, named after the set, and calls that require the same set reuse it, so only the first one pays the install cost. Nothing removes a subdirectory before `teardown()`.
+
+An `.npmrc` in the directory applies to every set. A directory that 0.3.10 or earlier installed into keeps a `node_modules` above the subdirectories, which can fail a build with "resolves outside the install directory": delete that `node_modules` once.
 
 ```js
 const isolatedFunction = require('isolated-function')({

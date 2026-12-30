@@ -1,6 +1,6 @@
 'use strict'
 
-const { mkdirSync, readFileSync, realpathSync } = require('fs')
+const { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } = require('fs')
 const { createHash } = require('crypto')
 const path = require('path')
 
@@ -9,10 +9,11 @@ const installDependencies = require('./install-dependencies')
 const detectDependencies = require('./detect-dependencies')
 const timeSpan = require('@kikobeats/time-span')()
 const createKeyedQueue = require('./keyed-queue')
+const stableRead = require('./stable-read')
 const template = require('../template')
 const build = require('./build')
 
-const DEFAULT_TMPDIR = path.join(require('os').tmpdir(), 'isolated-fn-deps')
+const DEFAULT_TMPDIR = path.join(require('os').tmpdir(), 'isolated-fn-installs')
 
 const INSTALL_DIR_KEY_LENGTH = 16
 
@@ -24,6 +25,16 @@ const installDirOf = (tmpdir, dependencies) => {
     .digest('hex')
     .slice(0, INSTALL_DIR_KEY_LENGTH)
   return path.join(tmpdir, key)
+}
+
+const createInstallDir = (tmpdir, cwd) => {
+  mkdirSync(cwd, { recursive: true })
+  if (!existsSync(path.join(tmpdir, '.npmrc'))) return
+  try {
+    symlinkSync(path.join('..', '.npmrc'), path.join(cwd, '.npmrc'))
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error
+  }
 }
 
 const enqueueInstall = (cwd, options) => {
@@ -63,7 +74,7 @@ module.exports = async (
 
   if (allDependencies.length) {
     content = transformDependencies(content, plan.requireAs)
-    mkdirSync(cwd, { recursive: true })
+    createInstallDir(tmpdir, cwd)
   }
 
   if (dependencies.length) {
@@ -72,14 +83,17 @@ module.exports = async (
     phases.install = elapsed()
   }
 
-  const alias = { ...installDependencies.bundleAliases(cwd, plan.requireAs), ...esbuild?.alias }
+  const bundle = async () => {
+    const alias = { ...installDependencies.bundleAliases(cwd, plan.requireAs), ...esbuild?.alias }
+    return build({
+      content,
+      cwd,
+      nodePaths,
+      esbuild: Object.keys(alias).length ? { ...esbuild, alias } : esbuild
+    })
+  }
   const elapsed = timeSpan()
-  const result = await build({
-    content,
-    cwd,
-    nodePaths,
-    esbuild: Object.keys(alias).length ? { ...esbuild, alias } : esbuild
-  })
+  const result = await (dependencies.length ? stableRead(cwd, bundle) : bundle())
   phases.build = elapsed()
   content = result.outputFiles[0].text
 
