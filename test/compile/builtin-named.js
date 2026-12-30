@@ -172,19 +172,21 @@ test('keeps esbuild external on a versioned builtin name', async t => {
 })
 
 test('leaves the slash specifier of a dependency to esbuild', async t => {
-  const content = await compileFromNodePaths(
-    t,
-    {
-      ...exportingPackage,
-      'wrapper/package.json': manifest('wrapper'),
-      'wrapper/index.js': "module.exports = require('buffer/')",
-      'buffer/package.json': manifest('buffer', { exports: { '.': './e.js' } }),
-      'buffer/e.js': "module.exports = 'from-exports'"
-    },
-    "() => require('wrapper@1.0.0')"
-  ).catch(error => error.message)
+  const error = await t.throwsAsync(
+    compileFromNodePaths(
+      t,
+      {
+        ...exportingPackage,
+        'wrapper/package.json': manifest('wrapper'),
+        'wrapper/index.js': "module.exports = require('buffer/')",
+        'buffer/package.json': manifest('buffer', { exports: { '.': './e.js' } }),
+        'buffer/e.js': "module.exports = 'from-exports'"
+      },
+      "() => require('wrapper@1.0.0')"
+    )
+  )
 
-  t.regex(content, /Could not resolve "buffer\/"/)
+  t.regex(error.message, /Could not resolve "buffer\/"/)
 })
 
 const SECRET = 'planted-on-the-host'
