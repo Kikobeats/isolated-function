@@ -256,7 +256,7 @@ console.log(profiling)
 Each execution includes profiling data:
 
 - **cpu** — CPU time (user + system) consumed by the process, in milliseconds.
-- **memory** — Memory breakdown, in bytes, sampled when the function returns. No single number describes the memory a function used, so each field answers a different question:
+- **memory** — Memory breakdown, in bytes, sampled when the function returns. No single number describes the memory a function used, so each field answers a different question. A field is absent when the process could not read it, and the run still reports its value or error:
   - **total** — Resident set size of the whole isolate process. Includes the ~43MB Node.js runtime baseline, so it is never zero.
   - **used** — `total` minus the baseline measured before the function ran. This is the part attributable to the function.
   - **heap** — V8 heap in use. This is the only field bounded by the [`memory`](#memory) limit.
