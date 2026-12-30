@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### 0.3.10 (2026-12-30)
+
+
+### Bug Fixes
+
+* **compile:** bundle a versioned require of a builtin-named package ([#118](https://github.com/Kikobeats/isolated-function/issues/118)) ([ad3246d](https://github.com/Kikobeats/isolated-function/commit/ad3246dc51db0c6233f6cb2f556b27def3f9c906))
+
 ### 0.3.9 (2026-12-30)
 
 
