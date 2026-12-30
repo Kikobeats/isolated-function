@@ -10,7 +10,7 @@ const LINKING_LOCK = path.join('node_modules', '.upm.linking')
 const LINKING = 'linking'
 const UNLINKED = 'unlinked'
 
-const MAX_READS = 100
+const MAX_ATTEMPTS = 400
 const RETRY_DELAY_MS = 25
 
 const treeState = dir => {
@@ -20,12 +20,14 @@ const treeState = dir => {
 }
 
 module.exports = async (dir, read) => {
-  for (let reads = 0; reads < MAX_READS; reads++) {
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const before = treeState(dir)
-    const [{ status, value, reason }] = await Promise.allSettled([read()])
-    if (before !== LINKING && before === treeState(dir)) {
-      if (status === 'rejected') throw reason
-      return value
+    if (before !== LINKING) {
+      const [{ status, value, reason }] = await Promise.allSettled([read()])
+      if (before === treeState(dir)) {
+        if (status === 'rejected') throw reason
+        return value
+      }
     }
     await setTimeout(RETRY_DELAY_MS)
   }

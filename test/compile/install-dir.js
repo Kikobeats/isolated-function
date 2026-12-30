@@ -4,6 +4,7 @@ const { createHash } = require('crypto')
 const { createServer } = require('http')
 const { execFileSync } = require('child_process')
 const {
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -22,6 +23,15 @@ const test = require('ava')
 process.env.UPM_STORE = mkdtempSync(path.join(tmpdir(), 'isolated-fn-store-'))
 
 const compile = require('../../src/compile')
+
+const COMPILE = require.resolve('../../src/compile')
+
+const inChildProcess = (script, env) =>
+  execFileSync(
+    process.execPath,
+    ['-e', `const compile = () => require(${JSON.stringify(COMPILE)})\n${script}`],
+    { env: { ...process.env, ...env }, encoding: 'utf8' }
+  )
 
 const freshDir = t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'isolated-fn-dir-'))
@@ -176,14 +186,46 @@ test('the default directory skips the flat node_modules an older version left', 
     writeFileSync(path.join(dir, 'package.json'), '{ "name": "is-number", "version": "7.0.0" }')
     writeFileSync(path.join(dir, 'index.js'), `module.exports = '${origin}'`)
   }
-  const script = `require(${JSON.stringify(require.resolve('../../src/compile'))})(
-    "() => require('is-number')", { nodePaths: [${JSON.stringify(nodePaths)}] }
-  ).then(({ content }) => process.stdout.write(content))`
+  const script = `compile()("() => require('is-number')", { nodePaths: [${JSON.stringify(
+    nodePaths
+  )}] }).then(({ content }) => process.stdout.write(content))`
 
-  const content = execFileSync(process.execPath, ['-e', script], {
-    env: { ...process.env, TMPDIR: home },
-    encoding: 'utf8'
-  })
+  const content = inChildProcess(script, { TMPDIR: home })
 
   t.regex(content, /nodePaths copy/)
+})
+
+test('copies the `.npmrc` where a symlink is not permitted', async t => {
+  const { dir } = await registry(t, 'copied-npmrc')
+  const script = `require('fs').symlinkSync = () => {
+    throw Object.assign(new Error('not permitted'), { code: 'EPERM' })
+  }
+  compile()("() => 1 || require('copied-npmrc')", {
+    tmpdir: ${JSON.stringify(dir)},
+    installer: { add: async () => {}, whileOpen: install => install }
+  }).catch(() => {})`
+
+  inChildProcess(script)
+
+  const copy = path.join(onlyInstallDir(dir), '.npmrc')
+  t.false(lstatSync(copy).isSymbolicLink())
+  t.is(readFileSync(copy, 'utf8'), readFileSync(path.join(dir, '.npmrc'), 'utf8'))
+})
+
+test('a directory without a `.npmrc` gets none in its install directories', async t => {
+  const dir = freshDir(t)
+
+  await compile("() => require('is-number@7.0.0')", { tmpdir: dir })
+
+  t.false(readdirSync(onlyInstallDir(dir)).includes('.npmrc'))
+})
+
+test('a call that installs nothing does not wait on the directory it runs in', t => {
+  const project = freshDir(t)
+  mkdirSync(path.join(project, 'node_modules'))
+  writeFileSync(path.join(project, 'node_modules', '.upm.linking'), '1\n')
+  const script = `process.chdir(${JSON.stringify(project)})
+  compile()('() => 1').then(() => process.stdout.write('compiled'))`
+
+  t.is(inChildProcess(script), 'compiled')
 })
