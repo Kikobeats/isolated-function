@@ -125,21 +125,21 @@ const MODES = [
 ]
 
 for (const [mode, options] of MODES) {
-  test(`${mode} › a hung install delays only the calls that share its tmpdir`, async t => {
+  test(`${mode} › a hung install delays only the calls that install the same set`, async t => {
     const silent = await serve(t, () => {})
     const server = await serve(t, send(tarball(t, { name: 'local-pkg' })))
     const isolatedFunction = instance(t, options)
     const runIn = (tmpdir, specifier) => isolatedFunction(requireOf(specifier), { tmpdir })()
 
+    const tmpdir = temporaryDir(t)
     let hungSettled = false
-    runIn(temporaryDir(t), `hung-pkg@${silent.url}/pkg.tgz`)
+    runIn(tmpdir, `hung-pkg@${silent.url}/pkg.tgz`)
       .catch(() => {})
       .finally(() => {
         hungSettled = true
       })
     await firstRequest(silent)
 
-    const tmpdir = temporaryDir(t)
     const { value } = await runIn(tmpdir, `local-pkg@${server.url}/pkg.tgz`)
     t.is(value, 'local-pkg')
     t.false(hungSettled)

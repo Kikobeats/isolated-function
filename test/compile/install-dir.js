@@ -4,6 +4,7 @@ const { createHash } = require('crypto')
 const { createServer } = require('http')
 const { execFileSync } = require('child_process')
 const {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -246,4 +247,17 @@ test('a call without dependencies builds in the current directory', async t => {
   })
 
   t.deepEqual(resolveDirs, [process.cwd()])
+})
+
+test('`teardown` removes every install directory', async t => {
+  const dir = freshDir(t)
+  const isolatedFunction = require('../..')({ tmpdir: dir })
+  for (const specifier of ['is-number@7.0.0', 'ms@2.1.3']) {
+    await isolatedFunction(`() => require('${specifier}/package.json').version`)()
+  }
+  t.is(readdirSync(dir).length, 2)
+
+  await isolatedFunction.teardown()
+
+  t.false(existsSync(dir))
 })
