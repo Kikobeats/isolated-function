@@ -15,8 +15,10 @@ const DEFAULT_TMPDIR = path.join(require('os').tmpdir(), 'isolated-fn-deps')
 
 const installs = createKeyedQueue()
 
-const enqueueInstall = (tmpdir, options, run = installDependencies) => {
-  const install = installs.run(realpathSync.native(tmpdir), () => run({ ...options, cwd: tmpdir }))
+const enqueueInstall = (tmpdir, options) => {
+  const install = installs.run(realpathSync.native(tmpdir), () =>
+    installDependencies({ ...options, cwd: tmpdir })
+  )
   return options.installer ? options.installer.whileOpen(install) : install
 }
 
@@ -46,26 +48,15 @@ module.exports = async (
     })
     : allDependencies
 
-  if (allDependencies.length) mkdirSync(tmpdir, { recursive: true })
+  if (allDependencies.length) {
+    content = transformDependencies(content, plan.requireAs)
+    mkdirSync(tmpdir, { recursive: true })
+  }
 
   if (dependencies.length) {
     const elapsed = timeSpan()
     await enqueueInstall(tmpdir, { dependencies, allow, installer })
     phases.install = elapsed()
-  }
-
-  if (allDependencies.length) {
-    const { install, aliases } = installDependencies.planExportingBuiltins(plan.requireAs, {
-      cwd: tmpdir,
-      nodePaths,
-      overridden: [...Object.keys(esbuild?.alias ?? {}), ...(esbuild?.external ?? [])]
-    })
-    if (install.length) {
-      const elapsed = timeSpan()
-      await enqueueInstall(tmpdir, { install, installer }, installDependencies.addPackages)
-      phases.install += elapsed()
-    }
-    content = transformDependencies(content, plan.requireAs, aliases)
   }
 
   const cwd = allDependencies.length ? tmpdir : process.cwd()

@@ -554,5 +554,3 @@ module.exports = ({ entry, specifiers, cwd, options }) => {
 
   return { plugin, trustCallerPlugin, redact, verify }
 }
-
-module.exports.matchesPattern = matchesPattern

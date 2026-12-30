@@ -6,8 +6,6 @@ const upm = require('upm')
 const path = require('path')
 
 const parseSpecifier = require('./parse-specifier')
-const { isBuiltinModule } = require('./detect-dependencies')
-const { matchesPattern } = require('./read-guard')
 
 const {
   DependencyConflictError,
@@ -71,34 +69,6 @@ const planDependencies = dependencies => {
   }
 
   return { install, requireAs }
-}
-
-const readManifest = dir => {
-  try {
-    return JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'))
-  } catch {}
-}
-
-const NOT_A_REGISTRY_VERSION = /[:/]/
-
-const aliasSpec = (alias, name, version) =>
-  NOT_A_REGISTRY_VERSION.test(version) ? `${alias}@${version}` : `${alias}@npm:${name}@${version}`
-
-const planExportingBuiltins = (requireAs, { cwd, nodePaths, overridden = [] }) => {
-  const install = []
-  const aliases = new Map()
-  for (const [spec, mod] of requireAs) {
-    if (!isBuiltinModule(mod) || overridden.some(pattern => matchesPattern(mod, pattern))) continue
-    const manifest = [path.join(cwd, 'node_modules'), ...nodePaths]
-      .map(dir => readManifest(path.join(dir, mod)))
-      .find(Boolean)
-    if (manifest?.exports === undefined) continue
-    const version = spec.slice(mod.length + 1)
-    const alias = aliasName(mod, version)
-    install.push(aliasSpec(alias, mod, version))
-    aliases.set(spec, alias)
-  }
-  return { install, aliases }
 }
 
 const samePackageDir = (dir, name) => dir.endsWith(`${path.sep}${name.split('/').join(path.sep)}`)
@@ -198,19 +168,12 @@ const validateDependencies = (dependencies, allowed) => {
   }
 }
 
-const addPackages = async ({ install, cwd, installer = upm }) => {
+module.exports = async ({ dependencies, cwd, allow = {}, installer = upm }) => {
+  validateDependencies(dependencies, allow.dependencies)
+  const { install } = planDependencies(dependencies)
   ensurePackageJson(cwd)
   return installer.add(install, { dir: cwd, minReleaseAge: 0 })
 }
-
-module.exports = async ({ dependencies, cwd, allow = {}, installer }) => {
-  validateDependencies(dependencies, allow.dependencies)
-  const { install } = planDependencies(dependencies)
-  return addPackages({ install, cwd, installer })
-}
-
-module.exports.addPackages = addPackages
-module.exports.planExportingBuiltins = planExportingBuiltins
 
 module.exports.validateDependencies = validateDependencies
 module.exports.extractPackageName = extractPackageName

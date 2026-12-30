@@ -72,27 +72,6 @@ test('rewrites a versioned builtin name to the package folder', t => {
   )
 })
 
-test('uses the builtin alias only where the package name collides', t => {
-  const code = `
-    const root = require('events@1.0.0');
-    const sub = require('events@1.0.0/sub');
-    const promises = require('fs@1.0.0/promises');
-    const other = require('buffer@6.0.3');`
-  const aliases = new Map([
-    ['events@1.0.0', '6-events-1.0.0'],
-    ['fs@1.0.0', '2-fs-1.0.0']
-  ])
-
-  t.is(
-    transformDependencies(code, new Map(), aliases),
-    `
-    const root = require('6-events-1.0.0');
-    const sub = require('events/sub');
-    const promises = require('2-fs-1.0.0/promises');
-    const other = require('buffer/');`
-  )
-})
-
 test('keeps the subpath after removing the version', t => {
   const code = `
     const fp = require('lodash@4.17.21/fp');

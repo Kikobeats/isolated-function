@@ -4,6 +4,7 @@ const esbuild = require('esbuild')
 const path = require('path')
 
 const createReadGuard = require('./read-guard')
+const builtinNamed = require('./builtin-named')
 const walkSpecifiers = require('./walk-specifiers')
 
 const ENTRY = 'index.js'
@@ -55,7 +56,11 @@ module.exports = ({ content, cwd, nodePaths = [], esbuild: esbuildOpts = {} } = 
   return esbuild
     .build({
       ...options,
-      plugins: [guard.plugin, ...(esbuildOpts.plugins ?? []).map(guard.trustCallerPlugin)]
+      plugins: [
+        guard.plugin,
+        ...(esbuildOpts.plugins ?? []).map(guard.trustCallerPlugin),
+        builtinNamed(entry)
+      ]
     })
     .then(guard.verify, guard.redact)
 }
