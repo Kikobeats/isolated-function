@@ -7,6 +7,7 @@ const path = require('path')
 
 const parseSpecifier = require('./parse-specifier')
 const { isBuiltinModule } = require('./detect-dependencies')
+const { matchesPattern } = require('./read-guard')
 
 const {
   DependencyConflictError,
@@ -87,7 +88,7 @@ const planExportingBuiltins = (requireAs, { cwd, nodePaths, overridden = [] }) =
   const install = []
   const aliases = new Map()
   for (const [spec, mod] of requireAs) {
-    if (!isBuiltinModule(mod) || overridden.includes(mod)) continue
+    if (!isBuiltinModule(mod) || overridden.some(pattern => matchesPattern(mod, pattern))) continue
     const manifest = [path.join(cwd, 'node_modules'), ...nodePaths]
       .map(dir => readManifest(path.join(dir, mod)))
       .find(Boolean)

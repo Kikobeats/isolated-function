@@ -646,8 +646,22 @@ test('compile bundles the exports of a versioned builtin name', async t => {
   t.true(phases.install >= ALIAS_INSTALL_MS - TIMER_SLACK_MS)
 })
 
-for (const esbuild of [{ alias: { events: './shim.js' } }, { external: ['events'] }]) {
-  test(`compile keeps esbuild.${Object.keys(esbuild)[0]} on an exporting builtin name`, async t => {
+const overrides = [
+  {
+    title: 'alias',
+    esbuildOf: dir => ({ alias: { events: join(dir, 'shim.js') } }),
+    output: 'from-shim'
+  },
+  { title: 'external', esbuildOf: () => ({ external: ['events'] }), output: 'require("events/")' },
+  {
+    title: 'external wildcard',
+    esbuildOf: () => ({ external: ['ev*'] }),
+    output: 'require("events/")'
+  }
+]
+
+for (const { title, esbuildOf, output } of overrides) {
+  test(`compile keeps esbuild ${title} on an exporting builtin name`, async t => {
     const tmpdir = freshDir(t)
     const added = []
     writeFileSync(join(tmpdir, 'shim.js'), "module.exports = 'from-shim'")
@@ -658,11 +672,15 @@ for (const esbuild of [{ alias: { events: './shim.js' } }, { external: ['events'
       },
       whileOpen: install => install
     }
-    const options = esbuild.alias ? { alias: { events: join(tmpdir, 'shim.js') } } : esbuild
 
-    await compile("() => require('events@1.0.0')", { tmpdir, installer, esbuild: options })
+    const { content } = await compile("() => require('events@1.0.0')", {
+      tmpdir,
+      installer,
+      esbuild: esbuildOf(tmpdir)
+    })
 
     t.deepEqual(added, [['events@1.0.0']])
+    t.true(content.includes(output))
   })
 }
 
