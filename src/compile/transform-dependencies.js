@@ -2,12 +2,14 @@
 
 const parseSpecifier = require('./parse-specifier')
 const walkSpecifiers = require('./walk-specifiers')
+const { isBuiltinModule } = require('./detect-dependencies')
 
 module.exports = (code, requireAs = new Map()) => {
   const moduleName = value => {
     const { name, version, subpath } = parseSpecifier(value)
     if (version === undefined) return
-    return `${requireAs.get(`${name}@${version}`) ?? name}${subpath}`
+    const packageName = `${requireAs.get(`${name}@${version}`) ?? name}${subpath}`
+    return isBuiltinModule(packageName) ? `${packageName}/` : packageName
   }
 
   const replacements = []
