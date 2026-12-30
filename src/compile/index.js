@@ -28,7 +28,7 @@ const installs = createKeyedQueue()
 
 const installDirOf = (tmpdir, dependencies) => {
   const key = createHash('sha256')
-    .update([...new Set(dependencies)].sort().join('\n'))
+    .update([...dependencies].sort().join('\n'))
     .digest('hex')
     .slice(0, INSTALL_DIR_KEY_LENGTH)
   return path.join(tmpdir, key)

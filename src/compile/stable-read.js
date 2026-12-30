@@ -23,11 +23,9 @@ module.exports = async (dir, read) => {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const before = treeState(dir)
     if (before !== LINKING) {
-      const [{ status, value, reason }] = await Promise.allSettled([read()])
-      if (before === treeState(dir)) {
-        if (status === 'rejected') throw reason
-        return value
-      }
+      const result = read()
+      await result.catch(() => {})
+      if (before === treeState(dir)) return result
     }
     await setTimeout(RETRY_DELAY_MS)
   }
