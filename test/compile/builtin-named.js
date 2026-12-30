@@ -77,13 +77,27 @@ test('applies the caller conditions to a versioned builtin name', async t => {
   t.true(content.includes('from-custom'))
 })
 
-test('picks the node condition when the caller conditions match nothing', async t => {
-  const content = await compileFromNodePaths(t, exportingPackage, "() => require('events@1.0.0')", {
-    conditions: ['unused']
-  })
+for (const [title, esbuild] of [
+  ['the caller sets no conditions', undefined],
+  ['the caller conditions match nothing', { conditions: ['unused'] }]
+]) {
+  test(`picks the node condition when ${title}`, async t => {
+    const content = await compileFromNodePaths(
+      t,
+      {
+        'events/package.json': manifest('events', {
+          exports: { '.': { node: './node.js', default: './default.js' } }
+        }),
+        'events/node.js': "module.exports = 'from-node'",
+        'events/default.js': "module.exports = 'from-default'"
+      },
+      "() => require('events@1.0.0')",
+      esbuild
+    )
 
-  t.true(content.includes('from-node'))
-})
+    t.true(content.includes('from-node'))
+  })
+}
 
 test('applies the import condition to a versioned builtin name', async t => {
   const content = await compileFromNodePaths(

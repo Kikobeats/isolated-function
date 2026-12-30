@@ -5,11 +5,10 @@ const esbuild = require('esbuild')
 const SLASH_PROBE = Symbol('isolated-function:slash-probe')
 
 const resolveThroughExports = async (specifier, { resolveDir, kind }, options) => {
-  const { absWorkingDir, alias, conditions, nodePaths } = options
+  const { absWorkingDir, conditions, nodePaths } = options
   let resolved
   await esbuild.build({
     absWorkingDir,
-    alias,
     conditions: conditions ? [...conditions, 'node'] : ['node', 'module'],
     nodePaths,
     bundle: true,
@@ -38,7 +37,7 @@ module.exports = entry => ({
       const probe = { importer, kind, resolveDir, pluginData: SLASH_PROBE }
       if ((await build.resolve(path, probe)).errors.length === 0) return
       const resolved = await resolveThroughExports(path.slice(0, -1), args, build.initialOptions)
-      if (resolved.errors.length === 0) return { path: resolved.path }
+      return { path: resolved.path }
     })
   }
 })
