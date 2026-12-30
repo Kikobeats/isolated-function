@@ -627,10 +627,11 @@ test('compile bundles the exports of a versioned builtin name', async t => {
     add: async (install, { dir }) => {
       added.push(install)
       if (added.length === 2) await setTimeout(ALIAS_INSTALL_MS)
+      const modules = join(dir, 'node_modules')
       for (const spec of install) {
-        const target = spec.split('@npm:')[0].split('@')[0]
-        const packageDir = join(dir, 'node_modules', target)
-        writeInstalled(join(dir, 'node_modules'), target, { name: 'events', exports: EXPORTS })
+        const target = spec.slice(0, spec.indexOf('@'))
+        const packageDir = join(modules, target)
+        writeInstalled(modules, target, { name: 'events', exports: EXPORTS })
         writeFileSync(join(packageDir, 'main.js'), "module.exports = 'from-exports'")
         writeFileSync(join(packageDir, 'index.js'), "module.exports = 'from-index'")
       }
