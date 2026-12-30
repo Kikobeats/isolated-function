@@ -39,7 +39,7 @@ export interface Memory {
 }
 
 export interface Profiling {
-  /** CPU time (user + system) in milliseconds */
+  /** CPU time (user + system) in milliseconds, or 0 when the process could not read it */
   cpu: number
   /** Memory usage breakdown, in bytes */
   memory: Memory

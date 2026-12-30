@@ -26,6 +26,26 @@ test('a failed memory reading keeps the value of the function', async t => {
   t.deepEqual(profiling.memory, {})
 })
 
+const DENIED_CPU = 'EACCES: permission denied, uv_getrusage'
+
+const denyCpuUsage = `process.cpuUsage = () => { throw new Error('${DENIED_CPU}') }`
+
+test('a failed cpu reading keeps the error of the function', async t => {
+  const fn = isolatedFunction(`() => { ${denyCpuUsage}; throw new TypeError('oops') }`)
+
+  await t.throwsAsync(fn(), { name: 'TypeError', message: 'oops' })
+})
+
+test('a failed cpu reading keeps the value of the function', async t => {
+  const fn = isolatedFunction(`() => { ${denyCpuUsage}; return 'done' }`)
+
+  const { isFulfilled, value, profiling } = await fn()
+
+  t.true(isFulfilled)
+  t.is(value, 'done')
+  t.is(profiling.cpu, 0)
+})
+
 const runTemplate = prelude => {
   const input = `${prelude}\nglobalThis.__isolated_args = '[]'\n${template(() => 'done')}`
   const { stdout } = spawnSync(process.execPath, ['-'], { input, encoding: 'utf8' })

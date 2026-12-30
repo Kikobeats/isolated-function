@@ -19,6 +19,14 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
     if (sample.total === undefined || baseline === undefined) return sample
     return {...sample, used: Math.max(0, sample.total - baseline)}
   }
+  const sampleCpu = () => {
+    try {
+      const {user, system} = process.cpuUsage()
+      return (user + system) / 1000
+    } catch {
+      return 0
+    }
+  }
   const phases = Object.create(null)
   const OWNED = ['install', 'build', 'spawn', 'run', 'total']
   let accounted = 0
@@ -59,8 +67,7 @@ module.exports = (snippet, { hostMethods } = {}) => `;(send => {
   }
   let responded = false
   const respond = (isFulfilled, value, run, logs, write = send) => {
-    const {user, system} = process.cpuUsage()
-    const response = JSON.stringify({isFulfilled, logging: logs, value, profiling: {cpu: (user + system) / 1000, memory: memory(), run, accounted, phases: reportedPhases()}})
+    const response = JSON.stringify({isFulfilled, logging: logs, value, profiling: {cpu: sampleCpu(), memory: memory(), run, accounted, phases: reportedPhases()}})
     responded = true
     write(response)
   }
