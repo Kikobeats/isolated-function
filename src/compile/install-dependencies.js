@@ -78,20 +78,26 @@ const readManifest = dir => {
   } catch {}
 }
 
-const planExportingBuiltins = (requireAs, { cwd, nodePaths }) => {
+const NOT_A_REGISTRY_VERSION = /[:/]/
+
+const aliasSpec = (alias, name, version) =>
+  NOT_A_REGISTRY_VERSION.test(version) ? `${alias}@${version}` : `${alias}@npm:${name}@${version}`
+
+const planExportingBuiltins = (requireAs, { cwd, nodePaths, overridden = [] }) => {
   const install = []
+  const aliases = new Map()
   for (const [spec, mod] of requireAs) {
-    if (!isBuiltinModule(mod)) continue
+    if (!isBuiltinModule(mod) || overridden.includes(mod)) continue
     const manifest = [path.join(cwd, 'node_modules'), ...nodePaths]
       .map(dir => readManifest(path.join(dir, mod)))
       .find(Boolean)
     if (manifest?.exports === undefined) continue
     const version = spec.slice(mod.length + 1)
     const alias = aliasName(mod, version)
-    install.push(`${alias}@npm:${mod}@${version}`)
-    requireAs.set(spec, alias)
+    install.push(aliasSpec(alias, mod, version))
+    aliases.set(spec, alias)
   }
-  return install
+  return { install, aliases }
 }
 
 const samePackageDir = (dir, name) => dir.endsWith(`${path.sep}${name.split('/').join(path.sep)}`)
@@ -121,7 +127,7 @@ const dependencyClosure = (cwd, mods) => {
       if (visited.has(dir) || !dir.startsWith(root)) continue
       visited.add(dir)
       const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'))
-      packages.push({ dir, name: pkg.name, version: pkg.version, exports: pkg.exports })
+      packages.push({ dir, name: pkg.name, version: pkg.version })
       const dependencies = {
         ...pkg.dependencies,
         ...pkg.optionalDependencies,
@@ -150,7 +156,7 @@ const bundleAliases = (cwd, requireAs) => {
       continue
     }
     const installed = packages.find(pkg => pkg.dir === own)
-    if (!installed || (isBuiltinModule(installed.name) && installed.exports !== undefined)) continue
+    if (!installed) continue
     const copies = packages.filter(
       pkg => pkg.dir !== own && pkg.name === installed.name && pkg.version === installed.version
     )

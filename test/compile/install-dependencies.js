@@ -545,17 +545,50 @@ test('planExportingBuiltins › aliases only a builtin name whose package declar
     'path@1.0.0'
   ])
 
-  t.deepEqual(installDependencies.planExportingBuiltins(requireAs, { cwd, nodePaths: [] }), [
-    '6-events-1.0.0@npm:events@1.0.0',
-    '4-util-latest@npm:util@latest'
-  ])
-  t.deepEqual(Object.fromEntries(requireAs), {
-    'events@1.0.0': '6-events-1.0.0',
-    'util@latest': '4-util-latest',
-    'buffer@1.0.0': 'buffer',
-    'is-number@1.0.0': 'is-number',
-    'path@1.0.0': 'path'
+  const { install, aliases } = installDependencies.planExportingBuiltins(requireAs, {
+    cwd,
+    nodePaths: []
   })
+
+  t.deepEqual(install, ['6-events-1.0.0@npm:events@1.0.0', '4-util-latest@npm:util@latest'])
+  t.deepEqual(Object.fromEntries(aliases), {
+    'events@1.0.0': '6-events-1.0.0',
+    'util@latest': '4-util-latest'
+  })
+})
+
+test('planExportingBuiltins › keeps a version that is not a registry one as written', t => {
+  const cwd = freshDir(t)
+  writeInstalled(join(cwd, 'node_modules'), 'events', { exports: EXPORTS })
+  const specs = {
+    'events@github:Gozala/events': 'github:Gozala/events',
+    'events@Gozala/events': 'Gozala/events',
+    'events@npm:other@1.0.0': 'npm:other@1.0.0'
+  }
+
+  for (const [spec, version] of Object.entries(specs)) {
+    const requireAs = new Map([[spec, 'events']])
+    const { install, aliases } = installDependencies.planExportingBuiltins(requireAs, {
+      cwd,
+      nodePaths: []
+    })
+    t.deepEqual(install, [`${aliases.get(spec)}@${version}`])
+  }
+})
+
+test('planExportingBuiltins › leaves a name the caller overrides', t => {
+  const cwd = freshDir(t)
+  writeInstalled(join(cwd, 'node_modules'), 'events', { exports: EXPORTS })
+  const requireAs = new Map([['events@1.0.0', 'events']])
+
+  t.deepEqual(
+    installDependencies.planExportingBuiltins(requireAs, {
+      cwd,
+      nodePaths: [],
+      overridden: ['events']
+    }).install,
+    []
+  )
 })
 
 test('planExportingBuiltins › reads a package that only nodePaths provides', t => {
@@ -565,7 +598,7 @@ test('planExportingBuiltins › reads a package that only nodePaths provides', t
   const { requireAs } = installDependencies.planDependencies(['events@1.0.0'])
 
   t.deepEqual(
-    installDependencies.planExportingBuiltins(requireAs, { cwd, nodePaths: [nodePath] }),
+    installDependencies.planExportingBuiltins(requireAs, { cwd, nodePaths: [nodePath] }).install,
     ['6-events-1.0.0@npm:events@1.0.0']
   )
 })
@@ -578,29 +611,9 @@ test('planExportingBuiltins › prefers the installed copy over the nodePaths on
   const { requireAs } = installDependencies.planDependencies(['events@1.0.0'])
 
   t.deepEqual(
-    installDependencies.planExportingBuiltins(requireAs, { cwd, nodePaths: [nodePath] }),
+    installDependencies.planExportingBuiltins(requireAs, { cwd, nodePaths: [nodePath] }).install,
     []
   )
-})
-
-test('bundleAliases › keeps an aliased builtin name with exports as its own package', t => {
-  const cwd = freshDir(t)
-  const modules = join(cwd, 'node_modules')
-  const manifest = { name: 'events', exports: EXPORTS }
-  writeInstalled(modules, 'events', manifest)
-  writeInstalled(modules, '6-events-1.0.0', manifest)
-  writeInstalled(modules, 'is-number', { exports: EXPORTS })
-  writeInstalled(modules, '9-is-number-1.0.0', { name: 'is-number', exports: EXPORTS })
-  const requireAs = new Map([
-    ['events@1.0.0', '6-events-1.0.0'],
-    ['events@latest', 'events'],
-    ['is-number@1.0.0', '9-is-number-1.0.0'],
-    ['is-number@latest', 'is-number']
-  ])
-
-  t.deepEqual(installDependencies.bundleAliases(cwd, requireAs), {
-    '9-is-number-1.0.0': realpathSync.native(join(modules, 'is-number'))
-  })
 })
 
 test('compile bundles the exports of a versioned builtin name', async t => {
@@ -626,3 +639,23 @@ test('compile bundles the exports of a versioned builtin name', async t => {
   t.true(content.includes('from-exports'))
   t.false(content.includes('from-index'))
 })
+
+for (const esbuild of [{ alias: { events: './shim.js' } }, { external: ['events'] }]) {
+  test(`compile keeps esbuild.${Object.keys(esbuild)[0]} on an exporting builtin name`, async t => {
+    const tmpdir = freshDir(t)
+    const added = []
+    writeFileSync(join(tmpdir, 'shim.js'), "module.exports = 'from-shim'")
+    const installer = {
+      add: async (install, { dir }) => {
+        added.push(install)
+        writeInstalled(join(dir, 'node_modules'), 'events', { exports: EXPORTS })
+      },
+      whileOpen: install => install
+    }
+    const options = esbuild.alias ? { alias: { events: join(tmpdir, 'shim.js') } } : esbuild
+
+    await compile("() => require('events@1.0.0')", { tmpdir, installer, esbuild: options })
+
+    t.deepEqual(added, [['events@1.0.0']])
+  })
+}

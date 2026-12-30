@@ -55,16 +55,17 @@ module.exports = async (
   }
 
   if (allDependencies.length) {
-    const install = installDependencies.planExportingBuiltins(plan.requireAs, {
+    const { install, aliases } = installDependencies.planExportingBuiltins(plan.requireAs, {
       cwd: tmpdir,
-      nodePaths
+      nodePaths,
+      overridden: [...Object.keys(esbuild?.alias ?? {}), ...(esbuild?.external ?? [])]
     })
     if (install.length) {
       const elapsed = timeSpan()
       await enqueueInstall(tmpdir, { install, installer }, installDependencies.addPackages)
       phases.install += elapsed()
     }
-    content = transformDependencies(content, plan.requireAs)
+    content = transformDependencies(content, plan.requireAs, aliases)
   }
 
   const cwd = allDependencies.length ? tmpdir : process.cwd()
