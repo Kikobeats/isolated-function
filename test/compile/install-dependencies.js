@@ -13,6 +13,7 @@ const {
 const { execSync } = require('child_process')
 const { tmpdir } = require('os')
 const { dirname, join, relative, sep } = require('path')
+const { setTimeout } = require('timers/promises')
 const test = require('ava')
 
 const {
@@ -616,12 +617,16 @@ test('planExportingBuiltins › prefers the installed copy over the nodePaths on
   )
 })
 
+const ALIAS_INSTALL_MS = 100
+const TIMER_SLACK_MS = 10
+
 test('compile bundles the exports of a versioned builtin name', async t => {
   const tmpdir = freshDir(t)
   const added = []
   const installer = {
     add: async (install, { dir }) => {
       added.push(install)
+      if (added.length === 2) await setTimeout(ALIAS_INSTALL_MS)
       for (const spec of install) {
         const target = spec.split('@npm:')[0].split('@')[0]
         const packageDir = join(dir, 'node_modules', target)
@@ -633,11 +638,12 @@ test('compile bundles the exports of a versioned builtin name', async t => {
     whileOpen: install => install
   }
 
-  const { content } = await compile("() => require('events@1.0.0')", { tmpdir, installer })
+  const { content, phases } = await compile("() => require('events@1.0.0')", { tmpdir, installer })
 
   t.deepEqual(added, [['events@1.0.0'], ['6-events-1.0.0@npm:events@1.0.0']])
   t.true(content.includes('from-exports'))
   t.false(content.includes('from-index'))
+  t.true(phases.install >= ALIAS_INSTALL_MS - TIMER_SLACK_MS)
 })
 
 for (const esbuild of [{ alias: { events: './shim.js' } }, { external: ['events'] }]) {
@@ -659,3 +665,17 @@ for (const esbuild of [{ alias: { events: './shim.js' } }, { external: ['events'
     t.deepEqual(added, [['events@1.0.0']])
   })
 }
+
+test('compile bundles a versioned builtin name that only nodePaths provides', async t => {
+  const tmpdir = freshDir(t)
+  const nodePath = freshDir(t)
+  writeInstalled(nodePath, 'events')
+  writeFileSync(join(nodePath, 'events', 'index.js'), "module.exports = 'from-node-paths'")
+
+  const { content } = await compile("() => require('events@1.0.0')", {
+    tmpdir,
+    nodePaths: [nodePath]
+  })
+
+  t.true(content.includes('from-node-paths'))
+})
