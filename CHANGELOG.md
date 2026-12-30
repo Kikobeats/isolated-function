@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### 0.3.9 (2026-12-30)
+
+
+### Bug Fixes
+
+* **template:** keep the function result when the memory reading fails ([#117](https://github.com/Kikobeats/isolated-function/issues/117)) ([a292f17](https://github.com/Kikobeats/isolated-function/commit/a292f17551870c9eb65f42be77646ec4022b6b8e))
+
 ### 0.3.8 (2026-12-29)
 
 
