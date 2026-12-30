@@ -6,6 +6,7 @@ const upm = require('upm')
 const path = require('path')
 
 const parseSpecifier = require('./parse-specifier')
+const { isBuiltinModule } = require('./detect-dependencies')
 
 const {
   DependencyConflictError,
@@ -71,6 +72,28 @@ const planDependencies = dependencies => {
   return { install, requireAs }
 }
 
+const readManifest = dir => {
+  try {
+    return JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'))
+  } catch {}
+}
+
+const planExportingBuiltins = (requireAs, { cwd, nodePaths }) => {
+  const install = []
+  for (const [spec, mod] of requireAs) {
+    if (!isBuiltinModule(mod)) continue
+    const manifest = [path.join(cwd, 'node_modules'), ...nodePaths]
+      .map(dir => readManifest(path.join(dir, mod)))
+      .find(Boolean)
+    if (manifest?.exports === undefined) continue
+    const version = spec.slice(mod.length + 1)
+    const alias = aliasName(mod, version)
+    install.push(`${alias}@npm:${mod}@${version}`)
+    requireAs.set(spec, alias)
+  }
+  return install
+}
+
 const samePackageDir = (dir, name) => dir.endsWith(`${path.sep}${name.split('/').join(path.sep)}`)
 
 const isPackageName = name => {
@@ -98,7 +121,7 @@ const dependencyClosure = (cwd, mods) => {
       if (visited.has(dir) || !dir.startsWith(root)) continue
       visited.add(dir)
       const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'))
-      packages.push({ dir, name: pkg.name, version: pkg.version })
+      packages.push({ dir, name: pkg.name, version: pkg.version, exports: pkg.exports })
       const dependencies = {
         ...pkg.dependencies,
         ...pkg.optionalDependencies,
@@ -127,7 +150,7 @@ const bundleAliases = (cwd, requireAs) => {
       continue
     }
     const installed = packages.find(pkg => pkg.dir === own)
-    if (!installed) continue
+    if (!installed || (isBuiltinModule(installed.name) && installed.exports !== undefined)) continue
     const copies = packages.filter(
       pkg => pkg.dir !== own && pkg.name === installed.name && pkg.version === installed.version
     )
@@ -168,12 +191,19 @@ const validateDependencies = (dependencies, allowed) => {
   }
 }
 
-module.exports = async ({ dependencies, cwd, allow = {}, installer = upm }) => {
-  validateDependencies(dependencies, allow.dependencies)
-  const { install } = planDependencies(dependencies)
+const addPackages = async ({ install, cwd, installer = upm }) => {
   ensurePackageJson(cwd)
   return installer.add(install, { dir: cwd, minReleaseAge: 0 })
 }
+
+module.exports = async ({ dependencies, cwd, allow = {}, installer }) => {
+  validateDependencies(dependencies, allow.dependencies)
+  const { install } = planDependencies(dependencies)
+  return addPackages({ install, cwd, installer })
+}
+
+module.exports.addPackages = addPackages
+module.exports.planExportingBuiltins = planExportingBuiltins
 
 module.exports.validateDependencies = validateDependencies
 module.exports.extractPackageName = extractPackageName

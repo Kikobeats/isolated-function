@@ -518,3 +518,111 @@ test('allow.dependencies › blocks invalid package names even without allow lis
   t.true(error instanceof DependencyNameError)
   t.is(error.dependency, 'lodash@latest express')
 })
+
+const writeInstalled = (dir, name, manifest = {}) => {
+  const packageDir = join(dir, name)
+  mkdirSync(packageDir, { recursive: true })
+  writeFileSync(
+    join(packageDir, 'package.json'),
+    JSON.stringify({ name, version: '1.0.0', ...manifest })
+  )
+}
+
+const EXPORTS = { '.': './main.js' }
+
+test('planExportingBuiltins › aliases only a builtin name whose package declares exports', t => {
+  const cwd = freshDir(t)
+  const modules = join(cwd, 'node_modules')
+  writeInstalled(modules, 'events', { exports: EXPORTS })
+  writeInstalled(modules, 'util', { exports: EXPORTS })
+  writeInstalled(modules, 'buffer')
+  writeInstalled(modules, 'is-number', { exports: EXPORTS })
+  const { requireAs } = installDependencies.planDependencies([
+    'events@1.0.0',
+    'util@latest',
+    'buffer@1.0.0',
+    'is-number@1.0.0',
+    'path@1.0.0'
+  ])
+
+  t.deepEqual(installDependencies.planExportingBuiltins(requireAs, { cwd, nodePaths: [] }), [
+    '6-events-1.0.0@npm:events@1.0.0',
+    '4-util-latest@npm:util@latest'
+  ])
+  t.deepEqual(Object.fromEntries(requireAs), {
+    'events@1.0.0': '6-events-1.0.0',
+    'util@latest': '4-util-latest',
+    'buffer@1.0.0': 'buffer',
+    'is-number@1.0.0': 'is-number',
+    'path@1.0.0': 'path'
+  })
+})
+
+test('planExportingBuiltins › reads a package that only nodePaths provides', t => {
+  const cwd = freshDir(t)
+  const nodePath = freshDir(t)
+  writeInstalled(nodePath, 'events', { exports: EXPORTS })
+  const { requireAs } = installDependencies.planDependencies(['events@1.0.0'])
+
+  t.deepEqual(
+    installDependencies.planExportingBuiltins(requireAs, { cwd, nodePaths: [nodePath] }),
+    ['6-events-1.0.0@npm:events@1.0.0']
+  )
+})
+
+test('planExportingBuiltins › prefers the installed copy over the nodePaths one', t => {
+  const cwd = freshDir(t)
+  const nodePath = freshDir(t)
+  writeInstalled(join(cwd, 'node_modules'), 'events')
+  writeInstalled(nodePath, 'events', { exports: EXPORTS })
+  const { requireAs } = installDependencies.planDependencies(['events@1.0.0'])
+
+  t.deepEqual(
+    installDependencies.planExportingBuiltins(requireAs, { cwd, nodePaths: [nodePath] }),
+    []
+  )
+})
+
+test('bundleAliases › keeps an aliased builtin name with exports as its own package', t => {
+  const cwd = freshDir(t)
+  const modules = join(cwd, 'node_modules')
+  const manifest = { name: 'events', exports: EXPORTS }
+  writeInstalled(modules, 'events', manifest)
+  writeInstalled(modules, '6-events-1.0.0', manifest)
+  writeInstalled(modules, 'is-number', { exports: EXPORTS })
+  writeInstalled(modules, '9-is-number-1.0.0', { name: 'is-number', exports: EXPORTS })
+  const requireAs = new Map([
+    ['events@1.0.0', '6-events-1.0.0'],
+    ['events@latest', 'events'],
+    ['is-number@1.0.0', '9-is-number-1.0.0'],
+    ['is-number@latest', 'is-number']
+  ])
+
+  t.deepEqual(installDependencies.bundleAliases(cwd, requireAs), {
+    '9-is-number-1.0.0': realpathSync.native(join(modules, 'is-number'))
+  })
+})
+
+test('compile bundles the exports of a versioned builtin name', async t => {
+  const tmpdir = freshDir(t)
+  const added = []
+  const installer = {
+    add: async (install, { dir }) => {
+      added.push(install)
+      for (const spec of install) {
+        const target = spec.split('@npm:')[0].split('@')[0]
+        const packageDir = join(dir, 'node_modules', target)
+        writeInstalled(join(dir, 'node_modules'), target, { name: 'events', exports: EXPORTS })
+        writeFileSync(join(packageDir, 'main.js'), "module.exports = 'from-exports'")
+        writeFileSync(join(packageDir, 'index.js'), "module.exports = 'from-index'")
+      }
+    },
+    whileOpen: install => install
+  }
+
+  const { content } = await compile("() => require('events@1.0.0')", { tmpdir, installer })
+
+  t.deepEqual(added, [['events@1.0.0'], ['6-events-1.0.0@npm:events@1.0.0']])
+  t.true(content.includes('from-exports'))
+  t.false(content.includes('from-index'))
+})
