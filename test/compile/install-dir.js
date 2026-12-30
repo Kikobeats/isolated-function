@@ -229,3 +229,21 @@ test('a call that installs nothing does not wait on the directory it runs in', t
 
   t.is(inChildProcess(script), 'compiled')
 })
+
+test('a call without dependencies builds in the current directory', async t => {
+  const resolveDirs = []
+  const plugin = {
+    name: 'record-resolve-dir',
+    setup: build =>
+      build.onResolve({ filter: /^path$/ }, ({ resolveDir }) => {
+        resolveDirs.push(resolveDir)
+      })
+  }
+
+  await compile("() => require('path').sep", {
+    tmpdir: freshDir(t),
+    esbuild: { plugins: [plugin] }
+  })
+
+  t.deepEqual(resolveDirs, [process.cwd()])
+})
