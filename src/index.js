@@ -139,32 +139,23 @@ const canRun = command => {
 
 const HOST_NEUTRAL_DIR = '/'
 
-const absoluteEntries = searchPath =>
-  searchPath
+// What `command` names from the directory of the host, for a process that does
+// not start in it. A bare name is only replaced when a relative PATH entry is
+// what finds it.
+const fromHostDir = (command, searchPath) => {
+  if (command !== path.basename(command)) return path.resolve(command)
+  const found = searchPath
     .split(path.delimiter)
-    .map(dir => (path.isAbsolute(dir) ? dir : path.resolve(dir)))
-    .join(path.delimiter)
+    .find(dir => isExecutableFile(path.resolve(dir, command)))
+  return found === undefined || path.isAbsolute(found) ? command : path.resolve(found, command)
+}
 
-// The child finds its executable on absolute entries, which can name the
-// directory of the host, and then gets back the ones the host wrote. They are
-// told apart by their position from the end: a wrapper adds to the front.
-const relativeEntries = searchPath =>
-  searchPath
-    .split(path.delimiter)
-    .flatMap((dir, index, { length }) => (path.isAbsolute(dir) ? [] : [[length - index, dir]]))
-
-// Node names the working directory in its errors, so code that cannot use the
-// one of the host does not start in it. What the host gave relative to its own
-// directory has to be resolved before leaving it.
-const leaveHostDir = ({ env, command }) => ({
-  cwd: HOST_NEUTRAL_DIR,
-  env: { ...env, PATH: absoluteEntries(env.PATH) },
-  command: command === path.basename(command) ? command : path.resolve(command)
-})
-
-const spawn = ({ env: hostEnv, timeout, hasHost, memory, execPath, permissions }) => {
-  const placed = { env: hostEnv, command: commandFor(execPath) }
-  const { cwd, env, command } = needsHost(permissions) ? placed : leaveHostDir(placed)
+const spawn = ({ env, timeout, hasHost, memory, execPath, permissions }) => {
+  // Node names the working directory in its errors, so code that cannot use the
+  // one of the host does not start in it.
+  const leavesHostDir = !needsHost(permissions)
+  const cwd = leavesHostDir ? HOST_NEUTRAL_DIR : undefined
+  const command = leavesHostDir ? fromHostDir(commandFor(execPath), env.PATH) : commandFor(execPath)
   const spawnOpts = { cwd, env, timeout, killSignal: 'SIGKILL' }
   if (hasHost) spawnOpts.stdio = ['pipe', 'pipe', 'pipe', 'ipc']
   const limits = []
@@ -285,15 +276,14 @@ module.exports = ({ tmpdir, nodePaths, esbuild, installSsrf } = {}) => {
         const compiled = await compilePromise
         const dial = checksDials ? startDialCheck(ssrf, hosts) : undefined
         const ipcHost = dial ? { ...host, [SSRF_METHOD]: dial.answer } : host
-        const PATH = process.env.PATH === undefined ? DEFAULT_PATH : process.env.PATH
-        const prelude = `${preludeFor(permissions, relativeEntries(PATH))}${
+        const prelude = `${preludeFor(permissions)}${
           dial ? dial.prelude : ''
         }globalThis.__isolated_args=${JSON.stringify(JSON.stringify(args))};\n`
 
         const spawnElapsed = timeSpan()
         const subprocess = spawn({
           env: {
-            PATH,
+            PATH: process.env.PATH === undefined ? DEFAULT_PATH : process.env.PATH,
             NODE_OPTIONS: flags({ memory, permissions })
           },
           timeout,

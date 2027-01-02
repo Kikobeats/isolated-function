@@ -274,7 +274,7 @@ const guardCertificates = () => {
   }
 }
 
-const install = ({ readScopes, hidesHost, relativeEntries, guards }) => {
+const install = ({ readScopes, hidesHost, guards }) => {
   const { permission, platform } = process
   const has = permission.has.bind(permission)
   const { startsWith } = String.prototype
@@ -284,10 +284,6 @@ const install = ({ readScopes, hidesHost, relativeEntries, guards }) => {
   const isWritable = file => has('fs.write', file)
 
   if (hidesHost) process.execPath = process.argv[0] = 'node'
-  const { delimiter } = require('node:path')
-  const entries = process.env.PATH.split(delimiter)
-  for (const [fromEnd, written] of relativeEntries) entries[entries.length - fromEnd] = written
-  process.env.PATH = entries.join(delimiter)
   if (platform !== 'win32') guards.guardSockets({ isReadable, isWritable })
   if (has('fs.read')) return
   if (platform !== 'darwin' && platform !== 'win32') guards.guardCertificates()
@@ -306,11 +302,11 @@ const readScopesOf = permissions =>
     .map(permission => path.resolve(permission.slice(READ_SCOPE.length)))
 
 /* Strict, so a stack trace cannot hand the code a function from in here. */
-const preludeFor = (permissions, relativeEntries) => {
+const preludeFor = permissions => {
   const readScopes = JSON.stringify(readScopesOf(permissions))
   return `;(() => {'use strict';(${install})({readScopes:${readScopes},hidesHost:${!needsHost(
     permissions
-  )},relativeEntries:${JSON.stringify(relativeEntries)},guards:${GUARDS_SOURCE}})})();\n`
+  )},guards:${GUARDS_SOURCE}})})();\n`
 }
 
 module.exports = { needsHost, preludeFor }

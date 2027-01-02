@@ -965,6 +965,17 @@ test.serial('a relative PATH entry stays as the host wrote it, and no host direc
   t.false(source.includes(dir))
 })
 
+test('a wrapper that keeps only the Node options still runs the code', async t => {
+  const dir = makeDir(t, 'host-paths-wrapper-')
+  const file = path.join(dir, 'node')
+  write(dir, {
+    node: `#!/bin/sh\nexec env -i NODE_OPTIONS="$NODE_OPTIONS" "${process.execPath}" "$@"\n`
+  })
+  fs.chmodSync(file, 0o755)
+  const run = createIsolatedFunction()(() => 'ran', { execPath: file })
+  t.is((await run()).value, 'ran')
+})
+
 test('a wrapper that sets its own PATH keeps it', async t => {
   const dir = makeDir(t, 'host-paths-wrapper-')
   const file = path.join(dir, 'node')
