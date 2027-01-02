@@ -298,8 +298,9 @@ const createProject = t => {
     'app/data/values.json': '{"from":"scope"}',
     'app/data/module.mjs': 'export default "module"',
     'app/data/self.mjs': 'export default "self"',
+    'app/data/deep/one.mjs': 'export default "deep"',
     'app/data/package.json':
-      '{"name":"self","exports":"./self.mjs","imports":{"shared":"path","#own":"./module.mjs","#path":"path","#node":"node:path","#either":{"require":"fs","import":{"default":"path"}}}}',
+      '{"name":"self","exports":"./self.mjs","imports":{"shared":"path","#own":"./module.mjs","#path":"path","#node":"node:path","#in/*":"./*.mjs","#in/deep/*":"./deep/*.mjs","#dep":"shared","#either":{"require":"fs","import":{"default":"path"}}}}',
     'app/data/imports.mjs': 'export { default } from "#own"',
     'app/node_modules/shared/package.json': '{"name":"shared","exports":{".":"./index.js"}}',
     'app/node_modules/shared/index.js': 'module.exports = "shared"',
@@ -507,6 +508,8 @@ test('with a read grant, an import finds its own package and a builtin behind a 
   t.is(await load('#path'), 'b')
   t.is(await load('#either'), 'b')
   await t.throwsAsync(load('#node'), { message: /Cannot find module/ })
+  t.is(await load('#in/self'), 'self')
+  t.is(await load('#in/deep/one'), 'deep')
 })
 
 test('with a read grant, an import takes the import side of a package', async t => {
@@ -531,6 +534,43 @@ test('with a read grant, a name next to a granted one is not a directory', async
   }, scoped(app, ['/node_modules/shared']))
   t.deepEqual((await stats(app)).value, [1, -2])
 })
+
+const HASH_ROUTES = {
+  require: 'return builtin("module").createRequire(host + "/data/x.js")(name)',
+  import: `return (await (${importFrom})(host + '/data/x.mjs', name)).default`,
+  findPackageJSON: 'return builtin("module").findPackageJSON(name, "file://" + host + "/data/x.js")'
+}
+
+const UNGRANTED_DEPENDENCIES = {
+  'with exports': { 'package.json': '{"exports":"./i.js"}', 'i.js': '' },
+  'with a main that is gone': { 'package.json': '{"main":"gone.js"}' },
+  'with a broken package.json': { 'package.json': '{{{' },
+  'with no package.json': { 'index.js': '' }
+}
+
+for (const [route, body] of Object.entries(HASH_ROUTES)) {
+  test(`with a read grant, ${route} of a hash name does not tell which dependencies exist`, async t => {
+    const answer = async files => {
+      const app = createProject(t)
+      write(app, { 'data/package.json': '{"imports":{"#d":"dep","#d/*":"dep/*"}}' })
+      write(
+        app,
+        Object.fromEntries(
+          Object.entries(files).map(([name, content]) => [`node_modules/dep/${name}`, content])
+        )
+      )
+      const question = WATCH_ERRORS.replace('QUESTION', () => body)
+      const fn = createIsolatedFunction()(asking(question), scoped(app, ['/data']))
+      return Promise.all(
+        ['#d', '#d/sub'].map(async request => (await fn(app, request)).value.replaceAll(app, 'app'))
+      )
+    }
+    const missing = await answer({})
+    for (const files of Object.values(UNGRANTED_DEPENDENCIES)) {
+      t.deepEqual(await answer(files), missing)
+    }
+  })
+}
 
 const findFrom = (app, grants, specifier, base) =>
   createIsolatedFunction()((specifier, base) => {

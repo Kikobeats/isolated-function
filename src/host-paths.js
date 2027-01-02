@@ -17,7 +17,8 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
   const { fileURLToPath, pathToFileURL } = require('node:url')
   const { readFileSync } = require('node:fs')
   const { _nodeModulePaths, _resolveFilename, _stat, isBuiltin } = Module
-  const { indexOf, slice } = String.prototype
+  const { endsWith, indexOf, slice, split } = String.prototype
+  const { join: joinParts } = Array.prototype
   const NativeSet = Set
   const { keys } = Object
   const { parse } = JSON
@@ -76,18 +77,6 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
     } catch {}
   }
 
-  /* The resolver of `import` looks files up without `Module._stat`, and code can
-     tell what it met. So it only gets a path the code may read, and every other
-     lookup goes through the resolver of `require`. */
-  const resolveAsRequire = (request, parentURL, conditions) => {
-    const from = fileOfURL(parentURL) ?? parentURL
-    const parent = new Module(from)
-    parent.filename = from
-    parent.paths = _nodeModulePaths(dirname(from))
-    const options = { conditions: new NativeSet(conditions) }
-    return apply(_resolveFilename, Module, [request, parent, false, options])
-  }
-
   const readablePackageJSON = (file, isInstalled) => {
     let found
     for (let dir = dirname(file); ; dir = dirname(dir)) {
@@ -96,13 +85,6 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
       const isRoot = isInstalled ? basename(dirname(dir)) === 'node_modules' : found !== undefined
       if (isRoot || dir === dirname(dir)) return found
     }
-  }
-
-  const isImport = ({ conditions }) => {
-    for (let index = 0; index < conditions?.length; index++) {
-      if (conditions[index] === 'import') return true
-    }
-    return false
   }
 
   const targetFor = (conditional, conditions) => {
@@ -116,15 +98,55 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
     }
   }
 
-  /* `import` takes a `#` name mapped to a builtin, and `require` refuses it. */
-  const builtinBehind = (request, parentURL, conditions) => {
-    const scope = request[0] === '#' && readablePackageJSON(fileOfURL(parentURL), false)
-    if (!scope) return
-    let target = parse(readFileSync(scope, 'utf8')).imports?.[request]
-    while (typeof target === 'object' && target) target = targetFor(target, conditions)
-    if (typeof target === 'string' && !isPrefix('node:', target) && isBuiltin(target)) {
-      return `node:${target}`
+  /* The keys of `imports` can hold a `*`, and the longest one that fits wins. */
+  const patternFor = (imports, request) => {
+    const names = keys(imports)
+    let best
+    for (let index = 0; index < names.length; index++) {
+      const name = names[index]
+      const star = apply(indexOf, name, ['*'])
+      if (star === -1 || (best && star <= best.star) || request.length < name.length) continue
+      const tail = apply(slice, name, [star + 1])
+      if (!isPrefix(apply(slice, name, [0, star]), request)) continue
+      if (!apply(endsWith, request, [tail])) continue
+      const match = apply(slice, request, [star, request.length - tail.length])
+      best = { name, star, match }
     }
+    return best
+  }
+
+  /* Node looks the package of a `#` name up without asking, so the name is
+     translated here, from a package.json the code may read. */
+  const importedTarget = (request, from, conditions) => {
+    const scope = readablePackageJSON(from, false)
+    const { imports } = parse(readFileSync(scope, 'utf8'))
+    const pattern = imports[request] === undefined ? patternFor(imports, request) : undefined
+    let target = imports[pattern ? pattern.name : request]
+    while (typeof target === 'object' && target) target = targetFor(target, conditions)
+    if (pattern) target = apply(joinParts, apply(split, target, ['*']), [pattern.match])
+    if (target[0] === '#' || isPrefix('node:', target)) throw new NativeError()
+    return isPrefix('./', target) ? join(dirname(scope), target) : target
+  }
+
+  /* The resolver of `import` looks files up without `Module._stat`, and code can
+     tell what it met. So it only gets a path the code may read, and every other
+     lookup goes through the resolver of `require`. */
+  const resolveAsRequire = (request, parentURL, conditions) => {
+    const from = fileOfURL(parentURL) ?? parentURL
+    const target = request[0] === '#' ? importedTarget(request, from, conditions) : request
+    if (isBuiltin(target)) return target
+    const parent = new Module(from)
+    parent.filename = from
+    parent.paths = _nodeModulePaths(dirname(from))
+    const options = { conditions: new NativeSet(conditions) }
+    return apply(_resolveFilename, Module, [target, parent, false, options])
+  }
+
+  const isImport = ({ conditions }) => {
+    for (let index = 0; index < conditions?.length; index++) {
+      if (conditions[index] === 'import') return true
+    }
+    return false
   }
 
   Module._stat = stat
@@ -133,8 +155,15 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
     const text = `${specifier}`
     const request = isPrefix(ONLY_REQUIRE, text) ? apply(slice, text, [ONLY_REQUIRE.length]) : text
     if (isBuiltin(request)) return request
-    return readableOrMissing('MODULE_NOT_FOUND', request, () =>
-      apply(_resolveFilename, Module, [request, ...args])
+    return readableOrMissing(
+      'MODULE_NOT_FOUND',
+      request,
+      () => {
+        if (request[0] !== '#') return apply(_resolveFilename, Module, [request, ...args])
+        const target = importedTarget(request, args[0].filename, ['require', 'node'])
+        return isBuiltin(target) ? target : apply(_resolveFilename, Module, [target, ...args])
+      },
+      resolved => isBuiltin(resolved) || isReadable(resolved)
     )
   }
 
@@ -162,14 +191,14 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
         if (isPath(request) && isReadable(fileOfURL(request, parentURL))) {
           return next(request, { ...context, parentURL })
         }
-        try {
-          const required = next(`${ONLY_REQUIRE}${request}`, context)
-          if (!isPrefix(ONLY_REQUIRE, required.url)) return required
-        } catch {}
-        const { conditions } = context
-        const url =
-          builtinBehind(request, parentURL, conditions) ??
-          apply(hrefOf, pathToFileURL(resolveAsRequire(request, parentURL, conditions)), [])
+        if (request[0] !== '#') {
+          try {
+            const required = next(`${ONLY_REQUIRE}${request}`, context)
+            if (!isPrefix(ONLY_REQUIRE, required.url)) return required
+          } catch {}
+        }
+        const file = resolveAsRequire(request, parentURL, context.conditions)
+        const url = isBuiltin(file) ? `node:${file}` : apply(hrefOf, pathToFileURL(file), [])
         return { url, shortCircuit: true }
       }
       const isAllowed = ({ url }) => isPrefix('node:', url) || isReadable(fileURLToPath(url))
