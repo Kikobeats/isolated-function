@@ -907,6 +907,15 @@ test.serial('a relative PATH entry stays as the host wrote it, and no host direc
   t.false(source.includes(dir))
 })
 
+test('a wrapper that sets its own PATH keeps it', async t => {
+  const dir = makeDir(t, 'host-paths-wrapper-')
+  const file = path.join(dir, 'node')
+  write(dir, { node: `#!/bin/sh\nPATH=/nowhere exec "${process.execPath}" "$@"\n` })
+  fs.chmodSync(file, 0o755)
+  const run = createIsolatedFunction()(() => process.env.PATH, { execPath: file })
+  t.is((await run()).value, '/nowhere')
+})
+
 const createWrapper = (t, name) => {
   const dir = makeDir(t, 'host-paths-wrapper-')
   const file = path.join(dir, 'bin', name)
