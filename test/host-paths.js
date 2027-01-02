@@ -301,7 +301,7 @@ const createProject = t => {
     'app/data/other/one.mjs': 'export default "deep"',
     'app/data/.mjs': 'export default "unnamed"',
     'app/data/package.json':
-      '{"name":"self","exports":"./self.mjs","imports":{"shared":"path","#own":"./module.mjs","#path":"path","#node":"node:path","#in/*":"./*.mjs","#in/exact":"./module.mjs","#in/deep/*":"./other/*.mjs","#ext/*.js":"./*.mjs","#list":[{"browser":"./gone.mjs"},"node:path","./self.mjs"],"#nest":{"node":{"browser":"./gone.mjs"},"default":"./self.mjs"},"#dep":"shared","#either":{"require":"fs","import":{"default":"path"}}}}',
+      '{"name":"self","exports":"./self.mjs","imports":{"shared":"path","#own":"./module.mjs","#path":"path","#node":"node:path","#in/deep/*":"./other/*.mjs","#in/exact":"./module.mjs","#in/*":"./*.mjs","#loop":"#own","#ext/*.js":"./*.mjs","#list":[{"browser":"./gone.mjs"},"node:path","./self.mjs"],"#nest":{"node":{"browser":"./gone.mjs"},"default":"./self.mjs"},"#dep":"shared","#either":{"require":"fs","import":{"default":"path"}}}}',
     'app/data/imports.mjs': 'export { default } from "#own"',
     'app/node_modules/shared/package.json': '{"name":"shared","exports":{".":"./index.js"}}',
     'app/node_modules/shared/index.js': 'module.exports = "shared"',
@@ -515,7 +515,7 @@ test('with a read grant, an import finds its own package and a builtin behind a 
   t.is(await load('#ext/self.js'), 'self')
   t.is(await load('#list'), 'self')
   t.is(await load('#nest'), 'self')
-  for (const name of ['#xx/self', '#ext/self.ts', '#in/']) {
+  for (const name of ['#xx/self', '#ext/self.ts', '#in/', '#loop']) {
     await t.throwsAsync(load(name), { message: /Cannot find module/ })
   }
 })
