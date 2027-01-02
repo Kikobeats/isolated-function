@@ -80,7 +80,6 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
 
   const nearestPackageParent = (request, parentURL) => {
     const parent = fileOfURL(parentURL)
-    if (parent === undefined) return
     const name = packageNameOf(request)
     for (let dir = dirname(parent); ; dir = dirname(dir)) {
       if (stat(join(dir, 'node_modules', name)) === IS_DIRECTORY) {

@@ -288,6 +288,14 @@ const createProject = t => {
     'app/node_modules/shared/package.json': '{"name":"shared","exports":{".":"./index.js"}}',
     'app/node_modules/shared/index.js': 'module.exports = "shared"',
     'app/real/plain.js': '',
+    'app/real/package.json': '{"imports":{"#own":"./plain.js"}}',
+    'app/node_modules/@scope/esm/package.json':
+      '{"name":"@scope/esm","type":"module","exports":"./index.js"}',
+    'app/node_modules/@scope/esm/index.js': 'export default "scoped"',
+    'app/node_modules/esm/package.json':
+      '{"name":"esm","type":"module","exports":{"./sub":"./sub.js"}}',
+    'app/node_modules/esm/sub.js': 'export default "sub"',
+    'app/data/node_modules/@scope/other/index.js': '',
     'app/real/node_modules/shared/index.js': ''
   })
   return path.join(dir, 'app')
@@ -416,6 +424,100 @@ test('code that changes how a URL reads does not learn whether a host file exist
     [EXISTS, MISSING].map(async name => (await fn(host, name, `${app}/data/module.mjs`)).value)
   )
   t.deepEqual(exists, missing)
+})
+
+const importFrom = `(file, request) => {
+  const { Script, constants } = process.getBuiltinModule('vm')
+  const importModuleDynamically = constants.USE_MAIN_CONTEXT_DEFAULT_LOADER
+  return new Script('request => import(request)', { filename: 'file://' + file, importModuleDynamically }).runInThisContext()(request)
+}`
+
+const scoped = (app, grants) => ({
+  allow: { permissions: grants.map(grant => `fs-read=${app}${grant}`) }
+})
+
+test('code that changes how an object converts still imports what the grant covers', async t => {
+  const app = createProject(t)
+  const question = `async file => {
+    const { toString } = URL.prototype
+    const elsewhere = 'file:///nowhere/x.js'
+    Object.prototype[Symbol.toPrimitive] = function () {
+      if (this instanceof URL) return elsewhere
+      return Array.isArray(this) ? this.join() : '[object Object]'
+    }
+    return (await (${importFrom})(file, ['sha', 'red'].join(''))).default
+  }`
+  const fn = createIsolatedFunction()(question, scoped(app, ['/data', '/node_modules']))
+  t.is((await fn(`${app}/data/x.js`)).value, 'shared')
+})
+
+test('with a read grant, an import finds a scoped package and a subpath', async t => {
+  const app = createProject(t)
+  const load = async request =>
+    (
+      await createIsolatedFunction()(
+        `async (file, request) => (await (${importFrom})(file, request)).default`,
+        scoped(app, ['/node_modules'])
+      )(`${app}/node_modules/x.js`, request)
+    ).value
+  t.is(await load('@scope/esm'), 'scoped')
+  t.is(await load('esm/sub'), 'sub')
+})
+
+test('with a read grant, a package nobody has is a missing module', async t => {
+  const app = createProject(t)
+  const fn = createIsolatedFunction()(
+    `async (file, request) => {
+      try { await (${importFrom})(file, request) } catch ({ code }) { return code }
+    }`,
+    { ...scoped(app, ['/data']), timeout: 10000 }
+  )
+  t.is((await fn(`${app}/data/x.js`, 'nobody-has-it')).value, 'ERR_MODULE_NOT_FOUND')
+})
+
+const HOST_SIDE_QUESTIONS = {
+  'import() of a scoped package from a directory that has its scope': `
+    const load = ${importFrom}
+    return (await load(host + '/data/x.js', ['@scope', 'absent'].join('/'))).default`,
+  'import() of a hash path from a host package': `
+    const load = ${importFrom}
+    return (await load(host + '/' + name + '/x.js', ['#', 'own'].join(''))).default`
+}
+
+for (const [name, question] of Object.entries(HOST_SIDE_QUESTIONS)) {
+  test(`with a read grant, ${name} does not tell whether a host file exists`, async t => {
+    const app = createProject(t)
+    const answer = async variant => {
+      if (variant === EXISTS) write(app, { 'node_modules/@scope/absent/index.js': '' })
+      else fs.rmSync(path.join(app, 'node_modules/@scope/absent'), { recursive: true, force: true })
+      const watched = WATCH_ERRORS.replace('QUESTION', () => question)
+      const fn = createIsolatedFunction()(asking(watched), scoped(app, ['/data']))
+      return (await fn(app, variant)).value
+    }
+    const exists = await answer(EXISTS)
+    const missing = await answer(MISSING)
+    t.is(exists.replaceAll(EXISTS, MISSING), missing)
+  })
+}
+
+test('a relative read grant loads what it covers', async t => {
+  const app = createProject(t)
+  const scope = path.relative(process.cwd(), `${app}/data`)
+  const load = createIsolatedFunction()(LOAD, { allow: { permissions: [`fs-read=${scope}`] } })
+  t.is((await load(app, `${app}/data/plain.js`)).value, 'plain')
+})
+
+test('a stack trace does not hand the code a function of the guard', async t => {
+  const question = `file => {
+    Error.prepareStackTrace = (error, sites) =>
+      sites
+        .filter(site => site.getFunction())
+        .map(site => site.getFunctionName())
+        .filter(name => ['missing', 'readableOrMissing'].includes(name))
+    try { require(file) } catch (error) { return error.stack }
+  }`
+  const { value } = await createIsolatedFunction()(question)(`${createHost(t)}/pkg/real.js`)
+  t.deepEqual(value, [])
 })
 
 const SOCKET_QUESTIONS = {
@@ -643,6 +745,22 @@ test('the stderr of the code keeps the brackets it wrote', async t => {
   t.is(error.stderr, '1: items [a, b]')
 })
 
+test('an output that is not a pipe fails the run', async t => {
+  const dir = makeDir(t, 'host-paths-wrapper-')
+  const file = path.join(dir, 'node')
+  write(dir, { node: `#!/bin/sh\nexec "${process.execPath}" "$@" > /dev/null\n` })
+  fs.chmodSync(file, 0o755)
+  const run = createIsolatedFunction()(() => 1, { execPath: file })
+  await t.throwsAsync(run(), { message: /Expected the output to be a pipe/ })
+})
+
+test('a socket path too long to connect to answers like any other', async t => {
+  const { value } = await createIsolatedFunction()(CONNECT_OR_LISTEN, {
+    allow: { permissions: NET }
+  })(`/tmp/${'s'.repeat(300)}`, 'connect')
+  t.is(value, 'EACCES')
+})
+
 const inDirectory = (t, dir, env) => {
   const cwd = process.cwd()
   const { PATH } = process.env
@@ -688,4 +806,8 @@ test('a permission that uses the host directory keeps it', async t => {
   t.is(await cwd(NET), '/')
   t.is(await cwd(['child-process']), process.cwd())
   t.is(await cwd(['fs-read=/etc/hosts']), process.cwd())
+  const { value } = await isolatedFunction(() => process.execPath, {
+    allow: { permissions: ['child-process'] }
+  })()
+  t.is(value, process.execPath)
 })
