@@ -391,18 +391,7 @@ for (const [name, question] of Object.entries(SCOPED_QUESTIONS)) {
 test('code that changes how a URL reads does not learn whether a host file exists', async t => {
   const app = createProject(t)
   const host = createHost(t)
-  const question = `async (host, name, granted) => {
-    const target = host + '/pkg/' + name + '.mjs'
-    const original = Object.getOwnPropertyDescriptor(URL.prototype, 'pathname')
-    const watched = []
-    for (const key of ['code', 'permission']) {
-      Object.defineProperty(Object.prototype, key, {
-        set (value) {
-          watched.push(value)
-          Object.defineProperty(this, key, { value, configurable: true, enumerable: true, writable: true })
-        }
-      })
-    }
+  const tampering = `
     let reads = 0
     let swapped = 0
     const tamper = {
@@ -430,7 +419,11 @@ test('code that changes how a URL reads does not learn whether a host file exist
         answers.push(code)
       }
     }
-    return [answers, watched]
+    return answers`
+  const question = `async (host, name, granted) => {
+    const target = host + '/pkg/' + name + '.mjs'
+    const original = Object.getOwnPropertyDescriptor(URL.prototype, 'pathname')
+    ${WATCH_ERRORS.replace('QUESTION', () => tampering)}
   }`
   const permissions = [`fs-read=${app}/data`]
   const fn = createIsolatedFunction()(question, { allow: { permissions } })
