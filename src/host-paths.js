@@ -13,10 +13,14 @@ const READ_SCOPE = 'fs-read='
    file the code may not read is missing, with one error. */
 const guardModules = ({ readScopes, isReadable, isPrefix }) => {
   const Module = require('node:module')
-  const { dirname, join } = require('node:path')
+  const { basename, dirname, join, sep } = require('node:path')
   const { fileURLToPath, pathToFileURL } = require('node:url')
-  const { _resolveFilename, _stat, findPackageJSON, isBuiltin } = Module
+  const { readFileSync } = require('node:fs')
+  const { _nodeModulePaths, _resolveFilename, _stat, isBuiltin } = Module
   const { indexOf, slice } = String.prototype
+  const NativeSet = Set
+  const { keys } = Object
+  const { parse } = JSON
   const ParseURL = URL
   const hrefOf = Object.getOwnPropertyDescriptor(ParseURL.prototype, 'href').get
   const apply = Reflect.apply
@@ -35,7 +39,7 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
 
   const leadsToScope = dir => {
     for (let index = 0; index < readScopes.length; index++) {
-      if (isPrefix(`${dir}/`, readScopes[index])) return true
+      if (isPrefix(join(dir, sep), readScopes[index])) return true
     }
     return false
   }
@@ -56,11 +60,11 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
     return error
   }
 
-  const readableOrMissing = (code, request, resolve, fileOf = file => file) => {
+  const readableOrMissing = (code, request, resolve, isAllowed = isReadable) => {
     if (readScopes.length > 0) {
       try {
         const resolved = resolve()
-        if (isReadable(fileOf(resolved))) return resolved
+        if (isAllowed(resolved)) return resolved
       } catch {}
     }
     throw missing(code, request)
@@ -72,30 +76,27 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
     } catch {}
   }
 
-  const packageNameOf = request => {
-    const scopeEnd = request[0] === '@' ? apply(indexOf, request, ['/']) + 1 : 0
-    const end = apply(indexOf, request, ['/', scopeEnd])
-    return end === -1 ? request : apply(slice, request, [0, end])
+  /* The resolver of `import` looks files up without `Module._stat`, and code can
+     tell what it met. So it only gets a path the code may read, and every other
+     lookup goes through the resolver of `require`. */
+  const resolveAsRequire = (request, parentURL, conditions) => {
+    const from = fileOfURL(parentURL) ?? parentURL
+    const parent = new Module(from)
+    parent.filename = from
+    parent.paths = _nodeModulePaths(dirname(from))
+    const target = isPrefix('file:', request) ? fileURLToPath(request) : request
+    const options = { conditions: new NativeSet(conditions) }
+    return apply(_resolveFilename, Module, [target, parent, false, options])
   }
 
-  const nearestPackageParent = (request, parentURL) => {
-    const parent = fileOfURL(parentURL)
-    const name = packageNameOf(request)
-    for (let dir = dirname(parent); ; dir = dirname(dir)) {
-      if (stat(join(dir, 'node_modules', name)) === IS_DIRECTORY) {
-        return apply(hrefOf, pathToFileURL(join(dir, 'index.js')), [])
-      }
-      if (dir === dirname(dir)) return
+  const readablePackageJSON = (file, isInstalled) => {
+    let found
+    for (let dir = dirname(file); ; dir = dirname(dir)) {
+      const candidate = join(dir, 'package.json')
+      if (isReadable(candidate) && _stat(candidate) === 0) found = candidate
+      const isRoot = isInstalled ? basename(dirname(dir)) === 'node_modules' : found !== undefined
+      if ((isRoot && found !== undefined) || dir === dirname(dir)) return found
     }
-  }
-
-  /* An import looks files up without `Module._stat`, and code can watch the
-     errors it makes through a setter on a prototype. So this finds a parent
-     from which the import only meets files the code may read, if there is one. */
-  const importParent = (request, parentURL) => {
-    if (isPath(request)) return isReadable(fileOfURL(request, parentURL)) ? parentURL : undefined
-    if (request[0] === '#') return isReadable(fileOfURL(parentURL)) ? parentURL : undefined
-    return nearestPackageParent(request, parentURL)
   }
 
   const isImport = ({ conditions }) => {
@@ -103,6 +104,26 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
       if (conditions[index] === 'import') return true
     }
     return false
+  }
+
+  const targetFor = (conditional, conditions) => {
+    const names = keys(conditional)
+    for (let index = 0; index < names.length; index++) {
+      for (let at = 0; at < conditions.length; at++) {
+        if (names[index] === conditions[at] || names[index] === 'default') {
+          return conditional[names[index]]
+        }
+      }
+    }
+  }
+
+  /* `import` takes a `#` name mapped to a builtin, and `require` refuses it. */
+  const builtinBehind = (request, parentURL, conditions) => {
+    const scope = request[0] === '#' && readablePackageJSON(fileOfURL(parentURL), false)
+    if (!scope) return
+    let target = parse(readFileSync(scope, 'utf8')).imports?.[request]
+    while (typeof target === 'object' && target) target = targetFor(target, conditions)
+    if (typeof target === 'string' && isBuiltin(target)) return target
   }
 
   Module._stat = stat
@@ -119,8 +140,10 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
   Module.findPackageJSON = (specifier, base) => {
     const request = `${specifier}`
     return readableOrMissing('ERR_MODULE_NOT_FOUND', request, () => {
-      const parentURL = importParent(request, `${base}`)
-      return parentURL && findPackageJSON(request, parentURL)
+      const parentURL = base === undefined ? request : `${base}`
+      if (isPath(request)) return readablePackageJSON(fileOfURL(request, parentURL), false)
+      const file = resolveAsRequire(request, parentURL, ['node', 'import'])
+      return readablePackageJSON(file, apply(indexOf, file, [`${sep}node_modules${sep}`]) !== -1)
     })
   }
 
@@ -134,12 +157,27 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
       /* A hook cannot tell a require from an import. To an import this prefix is
          a URL it does not look up; `Module._resolveFilename` takes it off. */
       const load = () => {
-        const parentURL = importParent(request, `${context.parentURL}`)
-        return parentURL
-          ? next(request, { ...context, parentURL })
-          : next(`${ONLY_REQUIRE}${request}`, context)
+        const parentURL = `${context.parentURL}`
+        if (isPath(request) && isReadable(fileOfURL(request, parentURL))) {
+          return next(request, { ...context, parentURL })
+        }
+        try {
+          const required = next(`${ONLY_REQUIRE}${request}`, context)
+          if (!isPrefix(ONLY_REQUIRE, required.url)) return required
+        } catch {}
+        const { conditions } = context
+        const file =
+          builtinBehind(request, parentURL, conditions) ??
+          resolveAsRequire(request, parentURL, conditions)
+        const url = isBuiltin(file)
+          ? isPrefix('node:', file)
+            ? file
+            : `node:${file}`
+          : apply(hrefOf, pathToFileURL(file), [])
+        return { url, shortCircuit: true }
       }
-      return readableOrMissing(code, request, load, ({ url }) => fileURLToPath(url))
+      const isAllowed = ({ url }) => isPrefix('node:', url) || isReadable(fileURLToPath(url))
+      return readableOrMissing(code, request, load, isAllowed)
     }
   })
 }
@@ -205,7 +243,7 @@ const guardCertificates = () => {
   }
 }
 
-const install = ({ readScopes, hidesHost, guards }) => {
+const install = ({ readScopes, hidesHost, searchPath, guards }) => {
   const { permission, platform } = process
   const has = permission.has.bind(permission)
   const { startsWith } = String.prototype
@@ -215,9 +253,13 @@ const install = ({ readScopes, hidesHost, guards }) => {
   const isWritable = file => has('fs.write', file)
 
   if (hidesHost) process.execPath = process.argv[0] = 'node'
+  if (searchPath) {
+    const { launched, written } = searchPath
+    process.env.PATH = process.env.PATH.replace(launched, () => written)
+  }
   if (platform !== 'win32') guards.guardSockets({ isReadable, isWritable })
   if (has('fs.read')) return
-  if (platform === 'linux') guards.guardCertificates()
+  if (platform !== 'darwin' && platform !== 'win32') guards.guardCertificates()
   guards.guardModules({ readScopes, isReadable, isPrefix })
 }
 
@@ -233,11 +275,11 @@ const readScopesOf = permissions =>
     .map(permission => path.resolve(permission.slice(READ_SCOPE.length)))
 
 /* Strict, so a stack trace cannot hand the code a function from in here. */
-const preludeFor = permissions => {
+const preludeFor = (permissions, searchPath) => {
   const readScopes = JSON.stringify(readScopesOf(permissions))
   return `;(() => {'use strict';(${install})({readScopes:${readScopes},hidesHost:${!needsHost(
     permissions
-  )},guards:${GUARDS_SOURCE}})})();\n`
+  )},searchPath:${JSON.stringify(searchPath)},guards:${GUARDS_SOURCE}})})();\n`
 }
 
 module.exports = { needsHost, preludeFor }

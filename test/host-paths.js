@@ -297,7 +297,9 @@ const createProject = t => {
     'app/data/plain.js': 'module.exports = "plain"',
     'app/data/values.json': '{"from":"scope"}',
     'app/data/module.mjs': 'export default "module"',
-    'app/data/package.json': '{"imports":{"#own":"./module.mjs"}}',
+    'app/data/self.mjs': 'export default "self"',
+    'app/data/package.json':
+      '{"name":"self","exports":"./self.mjs","imports":{"#own":"./module.mjs","#path":"path","#either":{"require":"fs","import":{"default":"path"}}}}',
     'app/data/imports.mjs': 'export { default } from "#own"',
     'app/node_modules/shared/package.json': '{"name":"shared","exports":{".":"./index.js"}}',
     'app/node_modules/shared/index.js': 'module.exports = "shared"',
@@ -310,6 +312,9 @@ const createProject = t => {
       '{"name":"esm","type":"module","exports":{"./sub":"./sub.js"}}',
     'app/node_modules/esm/sub.js': 'export default "sub"',
     'app/data/node_modules/@scope/other/index.js': '',
+    'app/node_modules/nested/package.json': '{"name":"nested","exports":"./dist/i.js"}',
+    'app/node_modules/nested/dist/package.json': '{"type":"commonjs"}',
+    'app/node_modules/nested/dist/i.js': '',
     'app/real/node_modules/shared/index.js': ''
   })
   return path.join(dir, 'app')
@@ -383,7 +388,7 @@ for (const [name, question] of Object.entries(SCOPED_QUESTIONS)) {
     const permissions = [`fs-read=${app}/data`, `fs-read=${app}/node_modules`]
     const watched = WATCH_ERRORS.replace('QUESTION', () => question)
     const { exists, missing } = await ask(t, app, watched, { allow: { permissions } })
-    t.is(exists, missing)
+    t.is(exists.replaceAll(EXISTS, MISSING), missing)
     if (name.includes('falls back')) t.regex(exists, /^answer .*(plain\.js|shared)/)
   })
 }
@@ -481,6 +486,82 @@ test('with a read grant, a package nobody has is a missing module', async t => {
   )
   t.is((await fn(`${app}/data/x.js`, 'nobody-has-it')).value, 'ERR_MODULE_NOT_FOUND')
 })
+
+test('with a read grant, an import finds its own package and a builtin behind a hash name', async t => {
+  const app = createProject(t)
+  const load = async request =>
+    (
+      await createIsolatedFunction()(
+        `async (file, request) => {
+          const loaded = (await (${importFrom})(file, request)).default
+          return typeof loaded === 'string' ? loaded : loaded.basename('/a/b')
+        }`,
+        scoped(app, ['/data'])
+      )(`${app}/data/x.js`, request)
+    ).value
+  t.is(await load('self'), 'self')
+  t.is(await load('#path'), 'b')
+  t.is(await load('#either'), 'b')
+})
+
+const findFrom = (app, grants, specifier, base) =>
+  createIsolatedFunction()((specifier, base) => {
+    const { findPackageJSON } = process.getBuiltinModule('module')
+    return base === null ? findPackageJSON(specifier) : findPackageJSON(specifier, base)
+  }, scoped(app, grants))(specifier, base)
+
+test('with a read grant, findPackageJSON answers what Node does for what it covers', async t => {
+  const app = createProject(t)
+  const manifest = async (specifier, base = null) =>
+    (await findFrom(app, ['/data', '/node_modules'], specifier, base)).value
+  const from = `file://${app}/data/x.js`
+  t.is(await manifest(`file://${app}/data/module.mjs`), `${app}/data/package.json`)
+  t.is(await manifest('./module.mjs', from), `${app}/data/package.json`)
+  t.is(await manifest('#own', from), `${app}/data/package.json`)
+  t.is(await manifest('nested', from), `${app}/node_modules/nested/package.json`)
+  t.is(await manifest('@scope/esm', from), `${app}/node_modules/@scope/esm/package.json`)
+})
+
+const UNGRANTED_MAPPINGS = {
+  'a hash name mapped to a file outside the grant': {
+    grants: ['/data/package.json', '/data/pub'],
+    files: { 'data/secret/x.js': '' },
+    from: 'data/pub/c.mjs',
+    request: '#secret'
+  },
+  'a package.json above the directory of a dependency': {
+    grants: ['/real', '/node_modules'],
+    files: { 'package.json': '{"name":"shared","exports":"./secret.js"}', 'secret.js': '' },
+    from: 'real/c.mjs',
+    request: 'shared'
+  },
+  'a package whose name starts like a granted one': {
+    grants: ['/node_modules/shared'],
+    files: { 'node_modules/share/index.js': '' },
+    from: 'real/c.mjs',
+    request: 'share'
+  }
+}
+
+for (const [name, { grants, files, from, request }] of Object.entries(UNGRANTED_MAPPINGS)) {
+  test(`with a read grant, import() through ${name} does not tell whether it exists`, async t => {
+    const answer = async exists => {
+      const app = createProject(t)
+      write(app, {
+        'data/package.json': '{"imports":{"#secret":"./secret/x.js"}}',
+        'data/pub/c.mjs': '',
+        ...(exists && files)
+      })
+      const question = WATCH_ERRORS.replace(
+        'QUESTION',
+        () => `return (await (${importFrom})(host, name)).default`
+      )
+      const fn = createIsolatedFunction()(asking(question), scoped(app, grants))
+      return (await fn(`${app}/${from}`, request)).value.replaceAll(app, 'app')
+    }
+    t.is(await answer(true), await answer(false))
+  })
+}
 
 const HOST_SIDE_QUESTIONS = {
   'import() of a scoped package from a directory that has its scope': `
@@ -783,6 +864,14 @@ const inDirectory = (t, dir, env) => {
     process.env.PATH = PATH
   })
 }
+
+test.serial('a relative PATH entry stays as the host wrote it', async t => {
+  inDirectory(t, makeDir(t, 'host-paths-wrapper-'), {
+    PATH: `.${path.delimiter}${process.env.PATH}`
+  })
+  const run = createIsolatedFunction()(() => process.env.PATH)
+  t.is((await run()).value, process.env.PATH)
+})
 
 const createWrapper = (t, name) => {
   const dir = makeDir(t, 'host-paths-wrapper-')
