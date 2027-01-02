@@ -134,7 +134,7 @@ The child does not inherit the parent environment. Only `PATH` and the sandbox `
 
 The function cannot tell which files the host has:
 
-- Loading a file it was not granted fails the same way whether or not the file exists: `Cannot find module`, with the code `MODULE_NOT_FOUND` from `require` and `ERR_MODULE_NOT_FOUND` from `import()`.
+- Loading a file it was not granted fails the same way whether or not the file exists: `Cannot find module`, with the code `MODULE_NOT_FOUND` from `require` and `ERR_MODULE_NOT_FOUND` from `import()`. A module hook the code registers itself can get `ERR_ACCESS_DENIED` instead, also the same either way.
 - Connecting to a Unix socket at a path it was not granted fails with `EACCES`, unless something listens there. Use [ssrf](#ssrf) to refuse those too. Listening on a path needs `fs-write`.
 - With no permission other than `net`, the process starts in `/`, so its errors do not name the directory or the Node.js binary of the host.
 

@@ -150,6 +150,20 @@ const MODULE_QUESTIONS = {
         next('./' + name + '.js', { ...context, conditions: ['require'], parentURL: 'file://' + dir + '/x.js' })
     })
     return import(spell('any', 'thing'))`,
+  'a resolve hook that answers with a host file itself': `
+    builtin('module').registerHooks({
+      resolve: () => ({ url: 'file://' + file + '.js', format: 'commonjs', shortCircuit: true })
+    })
+    const codes = []
+    for (const load of [() => require(spell('any', 'thing')), () => import(spell('any', 'thing'))]) {
+      await Promise.resolve().then(load).catch(error => codes.push(error.code))
+    }
+    return codes`,
+  'a load hook that asks for a host file': `
+    builtin('module').registerHooks({
+      load: (url, context, next) => next(url.startsWith('data:') ? 'file://' + file + '.mjs' : url, context)
+    })
+    return import(spell('data:text/', 'javascript,1')).catch(error => error.code)`,
   'the test runner': `
     const events = []
     for await (const { data } of builtin('node:test').run({ files: [file + '.js'], isolation: 'none' })) {
