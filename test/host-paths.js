@@ -616,6 +616,8 @@ test('with a read grant, findPackageJSON answers what Node does for what it cove
 test('with a read grant, findPackageJSON fails and finds nothing where Node does', async t => {
   const app = createProject(t)
   write(app, {
+    'data/package.json':
+      '{"name":"self","exports":{".":"./other/one.mjs","./deep":"./other/one.mjs"}}',
     'data/other/package.json': '{"type":"module"}',
     'bare/x.js': ''
   })
@@ -992,6 +994,28 @@ test('a wrapper that keeps only the Node options still runs the code', async t =
   const run = createIsolatedFunction()(() => 'ran', { execPath: file })
   t.is((await run()).value, 'ran')
 })
+
+const startedAs = () => [
+  process.argv0,
+  process.title,
+  process.report.getReport().header.commandLine[0]
+]
+
+test('code allowed only the network reads node as what it was started as', async t => {
+  const run = createIsolatedFunction()(startedAs, { allow: { permissions: ['net'] } })
+  t.deepEqual((await run()).value, ['node', 'node', 'node'])
+})
+
+test.serial(
+  'a relative PATH entry without node does not change what node is started as',
+  async t => {
+    inDirectory(t, makeDir(t, 'host-paths-wrapper-'), {
+      PATH: `bin${path.delimiter}${process.env.PATH}`
+    })
+    const run = createIsolatedFunction()(startedAs)
+    t.deepEqual((await run()).value, ['node', 'node', 'node'])
+  }
+)
 
 test('a wrapper that sets its own PATH keeps it', async t => {
   const dir = makeDir(t, 'host-paths-wrapper-')

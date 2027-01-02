@@ -140,13 +140,14 @@ const canRun = command => {
 const HOST_NEUTRAL_DIR = '/'
 
 // What `command` names from the directory of the host, for a process that does
-// not start in it.
+// not start in it. A bare name stays bare, since the code can read what it was
+// started as, unless only a relative PATH entry finds it.
 const fromHostDir = (command, searchPath) => {
   if (command !== path.basename(command)) return path.resolve(command)
-  const found = searchPath
-    .split(path.delimiter)
-    .find(dir => isExecutableFile(path.resolve(dir, command)))
-  return found === undefined ? command : path.resolve(found, command)
+  const dirs = searchPath.split(path.delimiter)
+  if (dirs.every(dir => path.isAbsolute(dir))) return command
+  const found = dirs.find(dir => isExecutableFile(path.resolve(dir, command)))
+  return found === undefined || path.isAbsolute(found) ? command : path.resolve(found, command)
 }
 
 const spawn = ({ env, timeout, hasHost, memory, execPath, permissions }) => {
