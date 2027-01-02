@@ -299,7 +299,7 @@ const createProject = t => {
     'app/data/module.mjs': 'export default "module"',
     'app/data/self.mjs': 'export default "self"',
     'app/data/package.json':
-      '{"name":"self","exports":"./self.mjs","imports":{"#own":"./module.mjs","#path":"path","#either":{"require":"fs","import":{"default":"path"}}}}',
+      '{"name":"self","exports":"./self.mjs","imports":{"shared":"path","#own":"./module.mjs","#path":"path","#node":"node:path","#either":{"require":"fs","import":{"default":"path"}}}}',
     'app/data/imports.mjs': 'export { default } from "#own"',
     'app/node_modules/shared/package.json': '{"name":"shared","exports":{".":"./index.js"}}',
     'app/node_modules/shared/index.js': 'module.exports = "shared"',
@@ -315,6 +315,10 @@ const createProject = t => {
     'app/node_modules/nested/package.json': '{"name":"nested","exports":"./dist/i.js"}',
     'app/node_modules/nested/dist/package.json': '{"type":"commonjs"}',
     'app/node_modules/nested/dist/i.js': '',
+    'app/node_modules/dual/package.json':
+      '{"name":"dual","exports":{"import":"./i.mjs","require":"./r.js"}}',
+    'app/node_modules/dual/i.mjs': 'export default "import"',
+    'app/node_modules/dual/r.js': 'module.exports = "require"',
     'app/real/node_modules/shared/index.js': ''
   })
   return path.join(dir, 'app')
@@ -502,6 +506,30 @@ test('with a read grant, an import finds its own package and a builtin behind a 
   t.is(await load('self'), 'self')
   t.is(await load('#path'), 'b')
   t.is(await load('#either'), 'b')
+  await t.throwsAsync(load('#node'), { message: /Cannot find module/ })
+})
+
+test('with a read grant, an import takes the import side of a package', async t => {
+  const app = createProject(t)
+  const load = async request =>
+    (
+      await createIsolatedFunction()(
+        `async (file, request) => (await (${importFrom})(file, request)).default`,
+        scoped(app, ['/data', '/node_modules'])
+      )(`${app}/data/x.js`, request)
+    ).value
+  t.is(await load('dual'), 'import')
+  t.is(await load('shared'), 'shared')
+  t.is(await load('./self.mjs?v=1'), 'self')
+})
+
+test('with a read grant, a name next to a granted one is not a directory', async t => {
+  const app = createProject(t)
+  const stats = createIsolatedFunction()(app => {
+    const { _stat } = process.getBuiltinModule('module')
+    return [_stat(app + '/node_modules'), _stat(app + '/node_modules/share')]
+  }, scoped(app, ['/node_modules/shared']))
+  t.deepEqual((await stats(app)).value, [1, -2])
 })
 
 const findFrom = (app, grants, specifier, base) =>
@@ -519,6 +547,10 @@ test('with a read grant, findPackageJSON answers what Node does for what it cove
   t.is(await manifest('./module.mjs', from), `${app}/data/package.json`)
   t.is(await manifest('#own', from), `${app}/data/package.json`)
   t.is(await manifest('nested', from), `${app}/node_modules/nested/package.json`)
+  const inside = `file://${app}/node_modules/nested/dist/i.js`
+  t.is(await manifest(inside), `${app}/node_modules/nested/dist/package.json`)
+  const grants = ['/data', '/node_modules/nested/dist']
+  await t.throwsAsync(findFrom(app, grants, 'nested', from), { message: /Cannot find module/ })
   t.is(await manifest('@scope/esm', from), `${app}/node_modules/@scope/esm/package.json`)
 })
 
@@ -865,12 +897,14 @@ const inDirectory = (t, dir, env) => {
   })
 }
 
-test.serial('a relative PATH entry stays as the host wrote it', async t => {
-  inDirectory(t, makeDir(t, 'host-paths-wrapper-'), {
-    PATH: `.${path.delimiter}${process.env.PATH}`
-  })
-  const run = createIsolatedFunction()(() => process.env.PATH)
-  t.is((await run()).value, process.env.PATH)
+test.serial('a relative PATH entry stays as the host wrote it, and no host directory', async t => {
+  const dir = makeDir(t, 'host-paths-wrapper-')
+  const { PATH } = process.env
+  inDirectory(t, dir, { PATH: ['.', PATH, 'bin', ''].join(path.delimiter) })
+  const run = createIsolatedFunction()(() => [process.env.PATH, process._eval])
+  const [searchPath, source] = (await run()).value
+  t.is(searchPath, process.env.PATH)
+  t.false(source.includes(dir))
 })
 
 const createWrapper = (t, name) => {

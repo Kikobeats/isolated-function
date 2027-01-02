@@ -145,13 +145,13 @@ const absoluteEntries = searchPath =>
     .map(dir => (path.isAbsolute(dir) ? dir : path.resolve(dir)))
     .join(path.delimiter)
 
-// The child finds its executable on absolute entries, and then gets back the
-// ones the host wrote, which do not name its directory.
-const launchedSearchPath = (written, permissions) => {
-  if (needsHost(permissions)) return
-  const launched = absoluteEntries(written)
-  if (launched !== written) return { launched, written }
-}
+// The child finds its executable on absolute entries, which can name the
+// directory of the host, and then gets back the ones the host wrote. They are
+// told apart by their position from the end: a wrapper adds to the front.
+const relativeEntries = searchPath =>
+  searchPath
+    .split(path.delimiter)
+    .flatMap((dir, index, { length }) => (path.isAbsolute(dir) ? [] : [[length - index, dir]]))
 
 // Node names the working directory in its errors, so code that cannot use the
 // one of the host does not start in it. What the host gave relative to its own
@@ -286,7 +286,7 @@ module.exports = ({ tmpdir, nodePaths, esbuild, installSsrf } = {}) => {
         const dial = checksDials ? startDialCheck(ssrf, hosts) : undefined
         const ipcHost = dial ? { ...host, [SSRF_METHOD]: dial.answer } : host
         const PATH = process.env.PATH === undefined ? DEFAULT_PATH : process.env.PATH
-        const prelude = `${preludeFor(permissions, launchedSearchPath(PATH, permissions))}${
+        const prelude = `${preludeFor(permissions, relativeEntries(PATH))}${
           dial ? dial.prelude : ''
         }globalThis.__isolated_args=${JSON.stringify(JSON.stringify(args))};\n`
 

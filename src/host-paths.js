@@ -84,9 +84,8 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
     const parent = new Module(from)
     parent.filename = from
     parent.paths = _nodeModulePaths(dirname(from))
-    const target = isPrefix('file:', request) ? fileURLToPath(request) : request
     const options = { conditions: new NativeSet(conditions) }
-    return apply(_resolveFilename, Module, [target, parent, false, options])
+    return apply(_resolveFilename, Module, [request, parent, false, options])
   }
 
   const readablePackageJSON = (file, isInstalled) => {
@@ -95,7 +94,7 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
       const candidate = join(dir, 'package.json')
       if (isReadable(candidate) && _stat(candidate) === 0) found = candidate
       const isRoot = isInstalled ? basename(dirname(dir)) === 'node_modules' : found !== undefined
-      if ((isRoot && found !== undefined) || dir === dirname(dir)) return found
+      if (isRoot || dir === dirname(dir)) return found
     }
   }
 
@@ -123,7 +122,9 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
     if (!scope) return
     let target = parse(readFileSync(scope, 'utf8')).imports?.[request]
     while (typeof target === 'object' && target) target = targetFor(target, conditions)
-    if (typeof target === 'string' && isBuiltin(target)) return target
+    if (typeof target === 'string' && !isPrefix('node:', target) && isBuiltin(target)) {
+      return `node:${target}`
+    }
   }
 
   Module._stat = stat
@@ -166,14 +167,9 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
           if (!isPrefix(ONLY_REQUIRE, required.url)) return required
         } catch {}
         const { conditions } = context
-        const file =
+        const url =
           builtinBehind(request, parentURL, conditions) ??
-          resolveAsRequire(request, parentURL, conditions)
-        const url = isBuiltin(file)
-          ? isPrefix('node:', file)
-            ? file
-            : `node:${file}`
-          : apply(hrefOf, pathToFileURL(file), [])
+          apply(hrefOf, pathToFileURL(resolveAsRequire(request, parentURL, conditions)), [])
         return { url, shortCircuit: true }
       }
       const isAllowed = ({ url }) => isPrefix('node:', url) || isReadable(fileURLToPath(url))
@@ -243,7 +239,7 @@ const guardCertificates = () => {
   }
 }
 
-const install = ({ readScopes, hidesHost, searchPath, guards }) => {
+const install = ({ readScopes, hidesHost, relativeEntries, guards }) => {
   const { permission, platform } = process
   const has = permission.has.bind(permission)
   const { startsWith } = String.prototype
@@ -253,10 +249,10 @@ const install = ({ readScopes, hidesHost, searchPath, guards }) => {
   const isWritable = file => has('fs.write', file)
 
   if (hidesHost) process.execPath = process.argv[0] = 'node'
-  if (searchPath) {
-    const { launched, written } = searchPath
-    process.env.PATH = process.env.PATH.replace(launched, () => written)
-  }
+  const { delimiter } = require('node:path')
+  const entries = process.env.PATH.split(delimiter)
+  for (const [fromEnd, written] of relativeEntries) entries[entries.length - fromEnd] = written
+  process.env.PATH = entries.join(delimiter)
   if (platform !== 'win32') guards.guardSockets({ isReadable, isWritable })
   if (has('fs.read')) return
   if (platform !== 'darwin' && platform !== 'win32') guards.guardCertificates()
@@ -275,11 +271,11 @@ const readScopesOf = permissions =>
     .map(permission => path.resolve(permission.slice(READ_SCOPE.length)))
 
 /* Strict, so a stack trace cannot hand the code a function from in here. */
-const preludeFor = (permissions, searchPath) => {
+const preludeFor = (permissions, relativeEntries) => {
   const readScopes = JSON.stringify(readScopesOf(permissions))
   return `;(() => {'use strict';(${install})({readScopes:${readScopes},hidesHost:${!needsHost(
     permissions
-  )},searchPath:${JSON.stringify(searchPath)},guards:${GUARDS_SOURCE}})})();\n`
+  )},relativeEntries:${JSON.stringify(relativeEntries)},guards:${GUARDS_SOURCE}})})();\n`
 }
 
 module.exports = { needsHost, preludeFor }
