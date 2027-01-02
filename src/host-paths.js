@@ -21,6 +21,7 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
   const { join: joinParts } = Array.prototype
   const NativeSet = Set
   const { keys } = Object
+  const { isArray } = Array
   const { parse } = JSON
   const ParseURL = URL
   const hrefOf = Object.getOwnPropertyDescriptor(ParseURL.prototype, 'href').get
@@ -87,13 +88,23 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
     }
   }
 
-  const targetFor = (conditional, conditions) => {
-    const names = keys(conditional)
+  const matches = (name, conditions) => {
+    for (let index = 0; index < conditions.length; index++) {
+      if (name === conditions[index]) return true
+    }
+    return name === 'default'
+  }
+
+  const targetFor = (value, conditions) => {
+    if (typeof value === 'string') {
+      return value[0] === '#' || isPrefix('node:', value) ? undefined : value
+    }
+    if (!value) return value
+    const names = keys(value)
     for (let index = 0; index < names.length; index++) {
-      for (let at = 0; at < conditions.length; at++) {
-        if (names[index] === conditions[at] || names[index] === 'default') {
-          return conditional[names[index]]
-        }
+      if (isArray(value) || matches(names[index], conditions)) {
+        const target = targetFor(value[names[index]], conditions)
+        if (target !== undefined) return target
       }
     }
   }
@@ -121,10 +132,8 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
     const scope = readablePackageJSON(from, false)
     const { imports } = parse(readFileSync(scope, 'utf8'))
     const pattern = imports[request] === undefined ? patternFor(imports, request) : undefined
-    let target = imports[pattern ? pattern.name : request]
-    while (typeof target === 'object' && target) target = targetFor(target, conditions)
+    let target = targetFor(imports[pattern ? pattern.name : request], conditions)
     if (pattern) target = apply(joinParts, apply(split, target, ['*']), [pattern.match])
-    if (target[0] === '#' || isPrefix('node:', target)) throw new NativeError()
     return isPrefix('./', target) ? join(dirname(scope), target) : target
   }
 
@@ -134,7 +143,6 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
   const resolveAsRequire = (request, parentURL, conditions) => {
     const from = fileOfURL(parentURL) ?? parentURL
     const target = request[0] === '#' ? importedTarget(request, from, conditions) : request
-    if (isBuiltin(target)) return target
     const parent = new Module(from)
     parent.filename = from
     parent.paths = _nodeModulePaths(dirname(from))
@@ -161,7 +169,7 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
       () => {
         if (request[0] !== '#') return apply(_resolveFilename, Module, [request, ...args])
         const target = importedTarget(request, args[0].filename, ['require', 'node'])
-        return isBuiltin(target) ? target : apply(_resolveFilename, Module, [target, ...args])
+        return apply(_resolveFilename, Module, [target, ...args])
       },
       resolved => isBuiltin(resolved) || isReadable(resolved)
     )
@@ -191,12 +199,10 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
         if (isPath(request) && isReadable(fileOfURL(request, parentURL))) {
           return next(request, { ...context, parentURL })
         }
-        if (request[0] !== '#') {
-          try {
-            const required = next(`${ONLY_REQUIRE}${request}`, context)
-            if (!isPrefix(ONLY_REQUIRE, required.url)) return required
-          } catch {}
-        }
+        try {
+          const required = next(`${ONLY_REQUIRE}${request}`, context)
+          if (!isPrefix(ONLY_REQUIRE, required.url)) return required
+        } catch {}
         const file = resolveAsRequire(request, parentURL, context.conditions)
         const url = isBuiltin(file) ? `node:${file}` : apply(hrefOf, pathToFileURL(file), [])
         return { url, shortCircuit: true }

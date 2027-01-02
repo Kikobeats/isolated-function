@@ -298,9 +298,10 @@ const createProject = t => {
     'app/data/values.json': '{"from":"scope"}',
     'app/data/module.mjs': 'export default "module"',
     'app/data/self.mjs': 'export default "self"',
-    'app/data/deep/one.mjs': 'export default "deep"',
+    'app/data/other/one.mjs': 'export default "deep"',
+    'app/data/.mjs': 'export default "unnamed"',
     'app/data/package.json':
-      '{"name":"self","exports":"./self.mjs","imports":{"shared":"path","#own":"./module.mjs","#path":"path","#node":"node:path","#in/*":"./*.mjs","#in/deep/*":"./deep/*.mjs","#dep":"shared","#either":{"require":"fs","import":{"default":"path"}}}}',
+      '{"name":"self","exports":"./self.mjs","imports":{"shared":"path","#own":"./module.mjs","#path":"path","#node":"node:path","#in/*":"./*.mjs","#in/exact":"./module.mjs","#in/deep/*":"./other/*.mjs","#ext/*.js":"./*.mjs","#list":[{"browser":"./gone.mjs"},"node:path","./self.mjs"],"#nest":{"node":{"browser":"./gone.mjs"},"default":"./self.mjs"},"#dep":"shared","#either":{"require":"fs","import":{"default":"path"}}}}',
     'app/data/imports.mjs': 'export { default } from "#own"',
     'app/node_modules/shared/package.json': '{"name":"shared","exports":{".":"./index.js"}}',
     'app/node_modules/shared/index.js': 'module.exports = "shared"',
@@ -510,6 +511,13 @@ test('with a read grant, an import finds its own package and a builtin behind a 
   await t.throwsAsync(load('#node'), { message: /Cannot find module/ })
   t.is(await load('#in/self'), 'self')
   t.is(await load('#in/deep/one'), 'deep')
+  t.is(await load('#in/exact'), 'module')
+  t.is(await load('#ext/self.js'), 'self')
+  t.is(await load('#list'), 'self')
+  t.is(await load('#nest'), 'self')
+  for (const name of ['#xx/self', '#ext/self.ts', '#in/']) {
+    await t.throwsAsync(load(name), { message: /Cannot find module/ })
+  }
 })
 
 test('with a read grant, an import takes the import side of a package', async t => {
@@ -571,6 +579,16 @@ for (const [route, body] of Object.entries(HASH_ROUTES)) {
     }
   })
 }
+
+test('with a read grant, require takes a hash name from a directory below', async t => {
+  const app = createProject(t)
+  const ask = createIsolatedFunction()(app => {
+    const { createRequire } = process.getBuiltinModule('module')
+    const requireFrom = createRequire(app + '/data/deeper/x.js')
+    return [requireFrom.resolve('#own'), requireFrom.resolve('#path'), typeof requireFrom('#path')]
+  }, scoped(app, ['/data']))
+  t.deepEqual((await ask(app)).value, [`${app}/data/module.mjs`, 'path', 'object'])
+})
 
 const findFrom = (app, grants, specifier, base) =>
   createIsolatedFunction()((specifier, base) => {
