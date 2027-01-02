@@ -301,7 +301,7 @@ const createProject = t => {
     'app/data/other/one.mjs': 'export default "deep"',
     'app/data/.mjs': 'export default "unnamed"',
     'app/data/package.json':
-      '{"name":"self","exports":"./self.mjs","imports":{"shared":"path","#own":"./module.mjs","#path":"path","#node":"node:path","#in/deep/*":"./other/*.mjs","#in/exact":"./module.mjs","#in/*":"./*.mjs","#loop":"#own","#ext/*.js":"./*.mjs","#list":[{"browser":"./gone.mjs"},"node:path","./self.mjs"],"#nest":{"node":{"browser":"./gone.mjs"},"default":"./self.mjs"},"#dep":"shared","#either":{"require":"fs","import":{"default":"path"}}}}',
+      '{"name":"self","exports":{".":"./self.mjs","./deep":"./other/one.mjs"},"imports":{"shared":"path","#own":"./module.mjs","#path":"path","#node":"node:path","#in/deep/*":"./other/*.mjs","#in/exact":"./module.mjs","#in/*":"./*.mjs","#loop":"#own","#fit/*":"./gone/*.mjs","#fit/*.js":"./*.mjs","#ext/*.js":"./*.mjs","#list":[{"browser":"./gone.mjs"},"node:path","./self.mjs"],"#nest":{"node":{"browser":"./gone.mjs"},"default":"./self.mjs"},"#dep":"shared","#either":{"require":"fs","import":{"default":"path"}}}}',
     'app/data/imports.mjs': 'export { default } from "#own"',
     'app/node_modules/shared/package.json': '{"name":"shared","exports":{".":"./index.js"}}',
     'app/node_modules/shared/index.js': 'module.exports = "shared"',
@@ -512,6 +512,7 @@ test('with a read grant, an import finds its own package and a builtin behind a 
   t.is(await load('#in/self'), 'self')
   t.is(await load('#in/deep/one'), 'deep')
   t.is(await load('#in/exact'), 'module')
+  t.is(await load('#fit/self.js'), 'self')
   t.is(await load('#ext/self.js'), 'self')
   t.is(await load('#list'), 'self')
   t.is(await load('#nest'), 'self')
@@ -610,6 +611,22 @@ test('with a read grant, findPackageJSON answers what Node does for what it cove
   const grants = ['/data', '/node_modules/nested/dist']
   await t.throwsAsync(findFrom(app, grants, 'nested', from), { message: /Cannot find module/ })
   t.is(await manifest('@scope/esm', from), `${app}/node_modules/@scope/esm/package.json`)
+})
+
+test('with a read grant, findPackageJSON fails and finds nothing where Node does', async t => {
+  const app = createProject(t)
+  write(app, {
+    'data/other/package.json': '{"type":"module"}',
+    'bare/x.js': ''
+  })
+  const from = `file://${app}/data/x.js`
+  const find = (specifier, base = from) => findFrom(app, ['/data', '/bare'], specifier, base)
+  t.is((await find('self/deep')).value, `${app}/data/package.json`)
+  t.is((await find('self')).value, `${app}/data/package.json`)
+  t.is((await find('./x.js', `file://${app}/bare/x.js`)).value, undefined)
+  for (const name of ['fs', 'node:fs', './gone.js']) {
+    await t.throwsAsync(find(name), { message: /Cannot find module/ })
+  }
 })
 
 const UNGRANTED_MAPPINGS = {

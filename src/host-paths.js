@@ -116,7 +116,8 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
     for (let index = 0; index < names.length; index++) {
       const name = names[index]
       const star = apply(indexOf, name, ['*'])
-      if (star === -1 || (best && star <= best.star) || request.length < name.length) continue
+      if (star === -1 || request.length < name.length) continue
+      if (best && (star - best.star || name.length - best.name.length) <= 0) continue
       const tail = apply(slice, name, [star + 1])
       if (!isPrefix(apply(slice, name, [0, star]), request)) continue
       if (!apply(endsWith, request, [tail])) continue
@@ -175,14 +176,36 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
     )
   }
 
+  /* A package that names itself is the one the file asking is in. */
+  const ownPackageJSON = (request, parentURL) => {
+    const scope = readablePackageJSON(fileOfURL(parentURL), false)
+    if (!scope) return
+    const { name } = parse(readFileSync(scope, 'utf8'))
+    if (request === name || isPrefix(`${name}/`, request)) return scope
+  }
+
+  const findPackage = (request, parentURL) => {
+    if (isPath(request)) {
+      const file = fileOfURL(request, parentURL)
+      if (isReadable(file) && _stat(file) < 0) throw new NativeError()
+      return readablePackageJSON(file, false)
+    }
+    if (isBuiltin(request)) throw new NativeError()
+    const own = ownPackageJSON(request, parentURL)
+    if (own) return own
+    const file = resolveAsRequire(request, parentURL, ['node', 'import'])
+    return readablePackageJSON(file, apply(indexOf, file, [`${sep}node_modules${sep}`]) !== -1)
+  }
+
   Module.findPackageJSON = (specifier, base) => {
     const request = `${specifier}`
-    return readableOrMissing('ERR_MODULE_NOT_FOUND', request, () => {
-      const parentURL = base === undefined ? request : `${base}`
-      if (isPath(request)) return readablePackageJSON(fileOfURL(request, parentURL), false)
-      const file = resolveAsRequire(request, parentURL, ['node', 'import'])
-      return readablePackageJSON(file, apply(indexOf, file, [`${sep}node_modules${sep}`]) !== -1)
-    })
+    const parentURL = base === undefined ? request : `${base}`
+    return readableOrMissing(
+      'ERR_MODULE_NOT_FOUND',
+      request,
+      () => findPackage(request, parentURL),
+      found => found === undefined || isReadable(found)
+    )
   }
 
   Module.registerHooks({
