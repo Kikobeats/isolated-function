@@ -45,7 +45,7 @@ const isOutOfMemory = ({ signalCode, stderr }) =>
 
 // A frame of a native stack trace ends with the file it comes from, such as
 // the node binary.
-const NATIVE_FRAME_FILE = /^(\s*\d+: .*) \[[^\]\n]*\]$/gm
+const NATIVE_FRAME_FILE = /^( *\d+: 0x[0-9a-f]+.*) \[[^\]\n]*\]$/gm
 
 const withStderr = error => {
   if (error.stderr) {
@@ -151,7 +151,7 @@ const absoluteEntries = searchPath =>
 const leaveHostDir = ({ env, command }) => ({
   cwd: HOST_NEUTRAL_DIR,
   env: { ...env, PATH: absoluteEntries(env.PATH) },
-  command: command.includes('/') ? path.resolve(command) : command
+  command: command === path.basename(command) ? command : path.resolve(command)
 })
 
 const spawn = ({ env: hostEnv, timeout, hasHost, memory, execPath, permissions }) => {

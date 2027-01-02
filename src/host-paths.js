@@ -22,6 +22,13 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
   const apply = Reflect.apply
   const NativeError = Error
 
+  /* An import looks a file up without asking, at the path it reads off a URL,
+     so the code must not be able to change what is read. */
+  if (readScopes.length > 0) {
+    Object.defineProperty(ParseURL.prototype, Symbol.toPrimitive, { value: undefined })
+    Object.freeze(ParseURL.prototype)
+  }
+
   const IS_DIRECTORY = 1
   const IS_MISSING = -2
   const ONLY_REQUIRE = 'isolated-function:'
@@ -143,6 +150,7 @@ const guardModules = ({ readScopes, isReadable, isPrefix }) => {
 const guardSockets = ({ isReadable, isWritable }) => {
   const { EACCES } = require('node:os').constants.errno
   const { defineProperty, getPrototypeOf } = Object
+  const { normalize } = require('node:path')
   const apply = Reflect.apply
 
   /* The host reads the output from a pipe, which is the class of every socket
@@ -153,14 +161,21 @@ const guardSockets = ({ isReadable, isWritable }) => {
   const { bind, connect } = pipe
   const isAbstract = name => name[0] === '\0'
 
-  pipe.bind = function (rawName, ...args) {
+  /* The system walks `..` through directories that have to exist, which a
+     check of the path does not. */
+  const nameOf = rawName => {
     const name = `${rawName}`
+    return isAbstract(name) ? name : normalize(name)
+  }
+
+  pipe.bind = function (rawName, ...args) {
+    const name = nameOf(rawName)
     if (!isAbstract(name) && !isWritable(name)) return -EACCES
     return apply(bind, this, [name, ...args])
   }
 
   pipe.connect = function (req, rawName) {
-    const name = `${rawName}`
+    const name = nameOf(rawName)
     if (isAbstract(name) || isReadable(name)) return apply(connect, this, [req, name])
     const { oncomplete } = req
     defineProperty(req, 'oncomplete', {
@@ -201,8 +216,8 @@ const install = ({ readScopes, hidesHost, guards }) => {
   const isWritable = file => has('fs.write', file)
 
   if (hidesHost) process.execPath = process.argv[0] = 'node'
-  if (has('fs.read')) return
   if (platform !== 'win32') guards.guardSockets({ isReadable, isWritable })
+  if (has('fs.read')) return
   if (platform === 'linux') guards.guardCertificates()
   guards.guardModules({ readScopes, isReadable, isPrefix })
 }

@@ -366,6 +366,58 @@ for (const [name, question] of Object.entries(SCOPED_QUESTIONS)) {
   })
 }
 
+test('code that changes how a URL reads does not learn whether a host file exists', async t => {
+  const app = createProject(t)
+  const host = createHost(t)
+  const question = `async (host, name, granted) => {
+    const target = host + '/pkg/' + name + '.mjs'
+    const original = Object.getOwnPropertyDescriptor(URL.prototype, 'pathname')
+    const watched = []
+    for (const key of ['code', 'permission']) {
+      Object.defineProperty(Object.prototype, key, {
+        set (value) {
+          watched.push(value)
+          Object.defineProperty(this, key, { value, configurable: true, enumerable: true, writable: true })
+        }
+      })
+    }
+    let reads = 0
+    let swapped = 0
+    const tamper = {
+      getter: () => Object.defineProperty(URL.prototype, 'pathname', {
+        configurable: true,
+        get () {
+          const value = original.get.call(this)
+          return value.endsWith('module.mjs') && ++reads === swapped ? target : value
+        }
+      }),
+      toString: () => { URL.prototype.toString = () => 'file://' + target },
+      toPrimitive: () => { Object.prototype[Symbol.toPrimitive] = () => 'file://' + target }
+    }
+    const answers = []
+    for (const [way, change] of Object.entries(tamper)) {
+      try { change() } catch { answers.push(way + ' is locked') }
+    }
+    const source = 'export default import.meta.resolve(' + JSON.stringify('file://' + granted) + ')'
+    for (swapped = 1; swapped <= 6; swapped++) {
+      reads = 0
+      try {
+        await import(['data:text/javascript,', encodeURIComponent(source + '//' + swapped)].join(''))
+        answers.push('resolved')
+      } catch ({ code }) {
+        answers.push(code)
+      }
+    }
+    return [answers, watched]
+  }`
+  const permissions = [`fs-read=${app}/data`]
+  const fn = createIsolatedFunction()(question, { allow: { permissions } })
+  const [exists, missing] = await Promise.all(
+    [EXISTS, MISSING].map(async name => (await fn(host, name, `${app}/data/module.mjs`)).value)
+  )
+  t.deepEqual(exists, missing)
+})
+
 const SOCKET_QUESTIONS = {
   'connecting to a path': `
     return new Promise((resolve, reject) => builtin('net').connect({ path: file }).on('connect', resolve).on('error', reject))`,
@@ -467,6 +519,50 @@ test('a write grant still listens on a path it covers', async t => {
   t.is(value, 'listened')
 })
 
+test('a full read grant does not let the code create a socket file', async t => {
+  const dir = makeDir(t, 'hp-')
+  const { value } = await createIsolatedFunction()(
+    file =>
+      new Promise(resolve => {
+        const server = require('net').createServer()
+        server.on('error', ({ code }) => resolve(code))
+        server.listen(file, () => server.close(() => resolve('listened')))
+      }),
+    { allow: { permissions: [...NET, 'fs-read=*'] } }
+  )(path.join(dir, 's'))
+  t.is(value, 'EACCES')
+  t.false(fs.existsSync(path.join(dir, 's')))
+})
+
+const CONNECT_OR_LISTEN = `(file, how) =>
+  new Promise(resolve => {
+    const net = require('net')
+    const done = answer => {
+      resolve(answer)
+      socket.destroy?.()
+      socket.close?.()
+    }
+    const socket = how === 'connect' ? net.connect(file) : net.createServer().listen(file)
+    socket.on(how === 'connect' ? 'connect' : 'listening', () => done('ok'))
+    socket.on('error', ({ code }) => done(code))
+  })`
+
+for (const how of ['connect', 'listen']) {
+  test(`to ${how}, a path out of a directory does not tell whether it exists`, async t => {
+    const dir = makeDir(t, 'hp-')
+    fs.mkdirSync(path.join(dir, EXISTS))
+    if (how === 'connect') {
+      const server = createServer(socket => socket.end()).listen(path.join(dir, 's'))
+      t.teardown(() => server.close())
+    }
+    const permissions = how === 'connect' ? NET : [...NET, `fs-write=${dir}`]
+    const fn = createIsolatedFunction()(CONNECT_OR_LISTEN, { allow: { permissions } })
+    for (const name of [EXISTS, MISSING]) {
+      t.is((await fn(`${dir}/${name}/../s`, how)).value, 'ok')
+    }
+  })
+}
+
 const linux = process.platform === 'linux' ? test : test.skip
 
 linux('an abstract socket has no path, so it still works', async t => {
@@ -536,6 +632,15 @@ test('a crash does not name the files of the node binary', async t => {
   t.regex(error.stderr, /Native stack trace/)
   t.notRegex(error.stderr, /\[[^\]\n]*\]$/m)
   t.true(error.message.endsWith(error.stderr))
+})
+
+test('the stderr of the code keeps the brackets it wrote', async t => {
+  const crash = () => {
+    process.stderr.write(' 1: items [a, b]\n')
+    process.exit(1)
+  }
+  const error = await t.throwsAsync(createIsolatedFunction()(crash)())
+  t.is(error.stderr, '1: items [a, b]')
 })
 
 const inDirectory = (t, dir, env) => {

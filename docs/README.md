@@ -138,6 +138,8 @@ The function cannot tell which files the host has:
 - Connecting to a Unix socket at a path it was not granted fails with `EACCES`, unless something listens there. Listening on a path needs `fs-write`.
 - With no permission other than `net`, the process starts in `/`, so its errors do not name the directory or the Node.js binary of the host.
 
+The code can still read values that describe the host, such as `os.homedir()`, `process.env.PATH` and `process.report.getReport()`. With any permission other than `net`, its errors can also name the directory and the Node.js binary of the host.
+
 This does not hold for code granted `addons`, `child-process`, `ffi`, `inspector`, `wasi` or `worker`, which can reach the filesystem outside these checks.
 
 ## Granting specific permissions
