@@ -505,6 +505,11 @@ test('a relative read grant loads what it covers', async t => {
   const scope = path.relative(process.cwd(), `${app}/data`)
   const load = createIsolatedFunction()(LOAD, { allow: { permissions: [`fs-read=${scope}`] } })
   t.is((await load(app, `${app}/data/plain.js`)).value, 'plain')
+  const packageScope = path.relative(process.cwd(), `${app}/node_modules/shared`)
+  const loadPackage = createIsolatedFunction()(LOAD, {
+    allow: { permissions: [`fs-read=${packageScope}`] }
+  })
+  t.is((await loadPackage(app, 'shared')).value, 'shared')
 })
 
 test('a stack trace does not hand the code a function of the guard', async t => {
