@@ -24,6 +24,7 @@ const {
   fillShell
 } = require('./compile/shells')
 const { METHOD: SSRF_METHOD, assertCanCheck, start: startDialCheck } = require('./egress')
+const { needsHost, preludeFor } = require('./host-paths')
 const { attach: attachHost } = require('./host')
 const createGuardedInstaller = require('./compile/guarded-installer')
 const compile = require('./compile')
@@ -42,8 +43,15 @@ const createError = ({ name, message, ...props }) => {
 const isOutOfMemory = ({ signalCode, stderr }) =>
   signalCode === 'SIGTRAP' || (signalCode === 'SIGABRT' && /out of memory/i.test(stderr ?? ''))
 
+// A frame of a native stack trace ends with the file it comes from, such as
+// the node binary.
+const NATIVE_FRAME_FILE = /^(\s*\d+: .*) \[[^\]\n]*\]$/gm
+
 const withStderr = error => {
-  if (error.stderr) error.message += error.stderr
+  if (error.stderr) {
+    error.stderr = error.stderr.replace(NATIVE_FRAME_FILE, '$1')
+    error.message += error.stderr
+  }
   throw error
 }
 
@@ -129,8 +137,27 @@ const canRun = command => {
   )
 }
 
-const spawn = ({ env, timeout, hasHost, memory, execPath }) => {
-  const spawnOpts = { env, timeout, killSignal: 'SIGKILL' }
+const HOST_NEUTRAL_DIR = '/'
+
+const absoluteEntries = searchPath =>
+  searchPath
+    .split(path.delimiter)
+    .map(dir => (path.isAbsolute(dir) ? dir : path.resolve(dir)))
+    .join(path.delimiter)
+
+// Node names the working directory in its errors, so code that cannot use the
+// one of the host does not start in it. What the host gave relative to its own
+// directory has to be resolved before leaving it.
+const leaveHostDir = ({ env, command }) => ({
+  cwd: HOST_NEUTRAL_DIR,
+  env: { ...env, PATH: absoluteEntries(env.PATH) },
+  command: command.includes('/') ? path.resolve(command) : command
+})
+
+const spawn = ({ env: hostEnv, timeout, hasHost, memory, execPath, permissions }) => {
+  const placed = { env: hostEnv, command: commandFor(execPath) }
+  const { cwd, env, command } = needsHost(permissions) ? placed : leaveHostDir(placed)
+  const spawnOpts = { cwd, env, timeout, killSignal: 'SIGKILL' }
   if (hasHost) spawnOpts.stdio = ['pipe', 'pipe', 'pipe', 'ipc']
   const limits = []
   if (process.platform === 'linux' && memory && hasShell()) {
@@ -143,7 +170,6 @@ const spawn = ({ env, timeout, hasHost, memory, execPath }) => {
   // Soft limit only. An equal hard limit makes Linux send SIGKILL, which is
   // indistinguishable from the OOM killer.
   if (Number.isFinite(timeout)) limits.push(`ulimit -S -t ${Math.ceil(timeout / 1000)}`)
-  const command = commandFor(execPath)
   // A missing file must surface as the spawn error. Through `sh`, exec's
   // failure is only an exit status, and a wrapper can exit with that status too.
   if (limits.length === 0 || !canRun(command)) return $(command, ['-'], spawnOpts)
@@ -251,9 +277,9 @@ module.exports = ({ tmpdir, nodePaths, esbuild, installSsrf } = {}) => {
         const compiled = await compilePromise
         const dial = checksDials ? startDialCheck(ssrf, hosts) : undefined
         const ipcHost = dial ? { ...host, [SSRF_METHOD]: dial.answer } : host
-        const prelude = `${dial ? dial.prelude : ''}globalThis.__isolated_args=${JSON.stringify(
-          JSON.stringify(args)
-        )};\n`
+        const prelude = `${preludeFor(permissions)}${
+          dial ? dial.prelude : ''
+        }globalThis.__isolated_args=${JSON.stringify(JSON.stringify(args))};\n`
 
         const spawnElapsed = timeSpan()
         const subprocess = spawn({
@@ -264,7 +290,8 @@ module.exports = ({ tmpdir, nodePaths, esbuild, installSsrf } = {}) => {
           timeout,
           hasHost,
           memory,
-          execPath
+          execPath,
+          permissions
         })
         if (hasHost) attachHost(subprocess, ipcHost, { memory })
         subprocess.stdin?.on('error', () => {})

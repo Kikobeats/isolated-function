@@ -132,6 +132,14 @@ The function ran in its own process, and the filesystem write was blocked.
 
 The child does not inherit the parent environment. Only `PATH` and the sandbox `NODE_OPTIONS` are passed. Values the function needs should be arguments, not env vars.
 
+The function cannot tell which files the host has:
+
+- Loading a file it was not granted fails the same way whether or not the file exists: `Cannot find module`, with the code `MODULE_NOT_FOUND` from `require` and `ERR_MODULE_NOT_FOUND` from `import()`.
+- Connecting to a Unix socket at a path it was not granted fails with `EACCES`, unless something listens there. Listening on a path needs `fs-write`.
+- With no permission other than `net`, the process starts in `/`, so its errors do not name the directory or the Node.js binary of the host.
+
+This does not hold for code granted `addons`, `child-process`, `ffi`, `inspector`, `wasi` or `worker`, which can reach the filesystem outside these checks.
+
 ## Granting specific permissions
 
 Some functions need more access. Grant only the permissions that function needs with `allow.permissions`.
