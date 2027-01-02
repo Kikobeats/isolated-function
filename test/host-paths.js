@@ -688,7 +688,7 @@ linux('an abstract socket has no path, so it still works', async t => {
       return [String(answer), missing]
     },
     { allow: { permissions: NET } }
-  )(`\0host-paths-${process.pid}`)
+  )(`\0host-paths-${process.pid}/../name`)
   t.deepEqual(value, ['abstract', 'ECONNREFUSED'])
 })
 
@@ -698,10 +698,10 @@ linux('the system certificates are not read from a path the code names', async t
     Object.assign(process.env, { SSL_CERT_DIR: dir, SSL_CERT_FILE: dir + '/x.pem' })
     const tls = process.getBuiltinModule('tls')
     const imported = await import(['node:', 'tls'].join(''))
-    return [tls.getCACertificates('system').length, imported.getCACertificates('system').length]
+    return [tls.getCACertificates('system').length, imported.getCACertificates().length]
   }`
   const own = await isolatedFunction(
-    "() => Array(2).fill(process.getBuiltinModule('tls').getCACertificates('system').length)"
+    "() => ['system', 'default'].map(type => process.getBuiltinModule('tls').getCACertificates(type).length)"
   )()
   const host = createHost(t)
   write(host, { 'real/x.pem': rootCertificates[0] })
